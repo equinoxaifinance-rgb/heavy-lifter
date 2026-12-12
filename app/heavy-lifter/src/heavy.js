@@ -3527,9 +3527,11 @@ const cardOf = (r) => {
   // v24c: the first before -> after lines ride on the card itself (Rovo may skip the plan message; it always shows the card).
   const lines = (Array.isArray(r.preview) ? r.preview : []).slice(0, 3).map((l) => (l.length > 110 ? `${l.slice(0, 107)}...` : l));
   let pv = '';
-  for (const l of lines) { const next = pv ? `${pv.slice(0, -1)}; ${l}.` : ` For example: ${l}.`; if ((base + next).length > 420) break; pv = next; }
+  for (const l of lines) { const next = pv ? `${pv.slice(0, -1)}; ${l}.` : ` For example: ${l}.`; if ((base + next).length > (pv ? 420 : Math.max(420, base.length + 125))) break; pv = next; } // v29r: one example always fits
   return base + pv;
 };
+// Tests only: the card builder is a pure function (text in, text out); exported so the battery can check it directly.
+export const cardTextForTests = (r) => cardOf(r);
 const cardNorm = (s) => String(s || '').toLowerCase().replace(/[\u201c\u201d"'`]/g, '').replace(/\s+/g, ' ').replace(/[.\s]+$/, '').trim();
 const cardHash = (s) => createHash('sha256').update(cardNorm(s)).digest('hex').slice(0, 32);
 // The seal binds the card words to the WHOLE planId (a create plan carries its people in the planId's token).
@@ -3564,13 +3566,19 @@ function jobWhat(p) {
     : p.mode === 'request' ? `${p.total || ''}` : '';
   return `${name} ${detail}`.trim() + (p.jql ? ` - ${String(p.jql).slice(0, 90)}` : '');
 }
+// v29r: the job page's words for items left out from the start because Jira's workflow locks them ("some" when not counted).
+function lockedNote(p) {
+  const lk = p.lockedUnknown ? (p.lockedCount ? `at least ${p.lockedCount}` : 'some') : p.lockedCount;
+  return lk ? `${lk} more left out (locked by Jira's workflow)` : '';
+}
 // v22: a sealed job's receipt is sealed too (it can quote the job's words). The page shows numbers only.
 function sealedOutcome(p) {
   const refused = (p.refused || []).length + (p.skipKeys || []).length;
-  const main = p.total ? `${p.done || 0} of ${p.total} done` : p.changedCount != null ? `${p.changedCount} work item(s) changed` : p.status === 'done' ? 'Done' : '';
+  const main = p.total ? `${p.done || 0} of ${p.total} done` : p.changedCount != null ? `${p.changedCount} work item(s) changed` : p.status === 'done' ? 'Done'
+    : p.status === 'jira-working' ? 'Jira is still working on it' : ''; // v29r: a running job still gets its line
   // v29q: items left out from the start because Jira's workflow locks them are counted too ("some" when not counted).
-  const lk = p.lockedUnknown ? (p.lockedCount ? `at least ${p.lockedCount}` : 'some') : p.lockedCount;
-  return main ? `${main}${refused ? `, ${refused} refused by Jira` : ''}${lk ? `, ${lk} more left out (locked by Jira's workflow)` : ''}. (Details are sealed; the chat that ran it has them.)` : '';
+  const lk = lockedNote(p);
+  return main ? `${main}${refused ? `, ${refused} refused by Jira` : ''}${lk ? `, ${lk}` : ''}. (Details are sealed; the chat that ran it has them.)` : '';
 }
 export async function listJobs() {
   const rows = [];
@@ -3602,7 +3610,8 @@ export async function listJobs() {
       what: jobWhat(p),
       status: p.status === 'done' ? 'Finished' : p.status === 'stopped' && (p.done || 0) > 0 ? 'Stopped part-way' : (p.status === 'refused' || p.status === 'stopped') ? 'Refused by Jira' : 'Not finished',
       when: p.lastAppliedAt || p.firstAppliedAt || Date.parse(p.createdAt || '') || 0,
-      result: String(receipt).slice(0, 400),
+      // v29r: a receipt cut to fit the page keeps the locked-items note (it can sit past the cut after a long label).
+      result: ((rs, L) => rs.length <= 400 || !L || /cannot be edited in their current workflow status|locked by Jira's workflow/.test(rs.slice(0, 400)) ? rs.slice(0, 400) : `${rs.slice(0, 393 - L.length)}... (${L}.)`)(String(receipt), lockedNote(p)),
       undone: undone.has(id),
       partlyUndone: partly.has(id) && !undone.has(id),
       isUndo: p.mode === 'undo' || !!p.source || !!(p.args || {}).source

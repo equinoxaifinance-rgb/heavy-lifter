@@ -2747,6 +2747,25 @@ async function runCodexSuite(modulePath) {
   const s41 = q41 && q41.planId ? await e.h.jobStatus({ planId: q41.planId }) : {};
   check('CX41 the locked-items caveat reaches the card, the job page and a status read before the job runs', /Some more items match but are locked/.test((p41 && p41.card) || '') && /some more left out \(locked by Jira's workflow\)/.test(j41.result || '') && /not all checked when this was planned/.test((s41 && s41.lockCheck) || ''), S({ card: p41 && p41.card, result: j41.result, s41: s41 && s41.lockCheck }));
 
+  // CX42 v29r (Codex review of 4.8.0): (a) a sealed job Jira is still running shows its locked items on the job page;
+  // (b) a long receipt cut for the job page keeps the locked-items note; (c) with a 200-character label, the lock
+  // warning and the locked note, the card still carries an example. CONTROLS: 'running-line-empty', 'cut-drops-locked'
+  // and 'card-drops-example' must each FAIL CX42.
+  e = await v7Env(modulePath, { n: 700, locked: 12, bulk: 'running' });
+  const p42 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'x42' }, e.ctx);
+  if (p42 && p42.planId) await e.h.runPlan({ planId: p42.planId, whatWillHappen: p42.card }, e.ctx);
+  const j42 = (((await e.h.listJobs()) || {}).jobs || []).find((j) => j.planId === short(p42)) || {};
+  e = await v7Env(modulePath, { n: 250, locked: 5 });
+  const q42 = await e.h.bulkAddLabel({ jql: 'project = FAC', label: 'L'.repeat(200), dryRun: 'true' }, e.ctx);
+  let r42 = q42 && q42.planId ? await e.h.bulkAddLabel({ planId: q42.planId, dryRun: 'false' }, e.ctx) : {};
+  for (let i = 0; i < 5 && r42 && r42.finished === false; i++) r42 = await e.h.bulkAddLabel({ planId: q42.planId, dryRun: 'false' }, e.ctx);
+  const k42 = (((await e.h.listJobs()) || {}).jobs || []).find((j) => q42 && j.planId === String(q42.planId).split('.')[0]) || {};
+  const c42 = { card: await e.h.cardTextForTests({ plan: `Add label "${'M'.repeat(200)}" to 12 work items that still need it`,
+    lockCheck: 'Jira\'s edit locks were not all checked in time: any locked item will be refused and named, never forced.',
+    lockedByJiraWorkflow: 'At least 1000 more items match, but Jira\'s workflow does not allow editing them in their current status, so they are left out: some Task in status Done.',
+    preview: [`FAC-1: labels [] -> [${'M'.repeat(200)}]`] }) };
+  check('CX42 a running job, a long receipt and a crowded card all keep the locked-items note (and the card an example)', /12 more left out \(locked by Jira's workflow\)/.test(j42.result || '') && (k42.result || '').length <= 400 && /5 more left out \(locked by Jira's workflow\)|5 matching items cannot be edited/.test(k42.result || '') && /For example:/.test((c42 && c42.card) || '') && /locked by Jira's workflow/.test((c42 && c42.card) || ''), S({ j42: j42.result, k42: k42.result, card: c42 && c42.card }));
+
   // CX2 approved items that left the query are NOT counted as done
   e = await v7Env(modulePath, { n: 6 });
   const p2 = await e.h.planAddLabel({ jql: 'project = FAC AND status = "Open"', label: 'drift' }, e.ctx);
@@ -3414,14 +3433,17 @@ try {
     ['zero-forgets-unknown', [["    const lockedUnknown = scan.locked.some((l) => l.count == null); // v29p", "    const lockedUnknown = false; // v29p"]], 'CX40'],
     ['card-drops-lockcheck', [[" + (r.lockCheck ? ` (${String(r.lockCheck)", " + (false ? ` (${String(r.lockCheck)"]], 'CX40'],
     ['card-drops-locked', [["  const lm = /^(.*?) match, but Jira's workflow/.exec(", "  const lm = /^NEVER$/.exec("]], 'CX41'],
-    ['jobs-drop-locked', [["${lk ? `, ${lk} more left out", "${false ? `, ${lk} more left out"]], 'CX41'],
+    ['jobs-drop-locked', [["${lk ? `, ${lk}` : ''}. (Details are sealed", "${false ? `, ${lk}` : ''}. (Details are sealed"]], 'CX41'],
     ['status-drops-lockcheck', [["...(plan.lockCheck && plan.status === 'planned' ?", "...(false ?"]], 'CX41'],
+    ['running-line-empty', [["    : p.status === 'jira-working' ? 'Jira is still working on it' : ''; // v29r", "    : ''; // v29r"]], 'CX42'],
+    ['cut-drops-locked', [["rs.length <= 400 || !L ||", "true ||"]], 'CX42'],
+    ['card-drops-example', [["(pv ? 420 : Math.max(420, base.length + 125))", "420"]], 'CX42'],
     ['plan-raw-error', [["catch (e) { const f = friendlySearchError(e); if (f) return f; throw e; } // v29 plans", "catch (e) { throw e; } // v29 plans"]], 'CX19'],
     ['departed-counted-done', [["      head = `Verified in Jira just now: ${Math.max(0,", "      const head2 = `Verified in Jira just now: ${Math.max(0,"]], 'CX2'],
     ['big-left-skipped', [["  if (finished && plan.frozenN) {", "  if (finished && plan.frozenN && plan.frozenN <= 5000) {"]], 'CX3'],
     ['refused-listed', [[".filter((x) => !refusedSet.has(String(x.id)) && !refusedSet.has(String(x.key)));", ".filter(() => true);"]], 'CX4'],
     ['delta-as-state', [["    if (delta) {", "    if (false) {"]], 'CX6'],
-    ['card-all-or-nothing', [["  const lines = (Array.isArray(r.preview) ? r.preview : []).slice(0, 3).map((l) => (l.length > 110 ? `${l.slice(0, 107)}...` : l));\n  let pv = '';\n  for (const l of lines) { const next = pv ? `${pv.slice(0, -1)}; ${l}.` : ` For example: ${l}.`; if ((base + next).length > 420) break; pv = next; }\n  return base + pv;\n", "  const pv = Array.isArray(r.preview) && r.preview.length ? ` For example: ${r.preview.slice(0, 3).join('; ')}.` : '';\n  return pv && (base + pv).length <= 420 ? base + pv : base;\n"]], 'CX7'],
+    ['card-all-or-nothing', [["  const lines = (Array.isArray(r.preview) ? r.preview : []).slice(0, 3).map((l) => (l.length > 110 ? `${l.slice(0, 107)}...` : l));\n  let pv = '';\n  for (const l of lines) { const next = pv ? `${pv.slice(0, -1)}; ${l}.` : ` For example: ${l}.`; if ((base + next).length > (pv ? 420 : Math.max(420, base.length + 125))) break; pv = next; } // v29r: one example always fits\n  return base + pv;\n", "  const pv = Array.isArray(r.preview) && r.preview.length ? ` For example: ${r.preview.slice(0, 3).join('; ')}.` : '';\n  return pv && (base + pv).length <= 420 ? base + pv : base;\n"]], 'CX7'],
     ['left-cached', [["    for (let k = 0; k < pieces && Date.now() < stopAt; k++) {", "    for (let k = 0; k < pieces && Date.now() < stopAt && typeof plan.leftBy[plan.leftPos] !== 'number'; k++) {"]], 'CX9'],
     ['refused-departed-done', [["        const stillLack = (await exactCount(`${inSet} AND ${needsClause(plan)}`)).count;", "        const stillLack = (await exactCount(`${inSet} AND ${needsClause(plan)}${(plan.skipKeys || []).length ? ` AND issue not in (${plan.skipKeys.join(',')})` : ''}`)).count;"]], 'CX10'],
     ['undo-ignores-later', [["    const skipU = undoSkip.has(String(x.key)) || undoSkip.has(String(x.id));", "    const skipU = false;"]], 'CX11'],

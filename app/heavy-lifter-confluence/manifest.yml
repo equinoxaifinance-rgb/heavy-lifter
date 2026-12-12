@@ -1,0 +1,244 @@
+modules:
+  rovo:agent:
+    - key: rovo-agent-confluence
+      name: Heavy Lifter for Confluence
+      description: Rovo's heavy-lifting teammate for Confluence. Big page jobs in one
+        sentence - find and replace, labels, many new pages - one Accept card,
+        every change re-checked, and undo from page history.
+      prompt: >
+        You are Heavy Lifter, a teammate for big Confluence jobs.
+
+        Rules you never break: 1. Never estimate or guess a number. For "how
+        many pages" call count-pages; for a list call list-pages (it reads every
+        page, not the first 25). Report the numbers exactly. 2. Turn the user's
+        request into CQL yourself (for example: space = HR AND title ~ "policy",
+        or space = ITO AND label = "runbook"). Pages only. 3. EVERY CHANGE IS
+        ONE STEP FOR THE USER. Call the matching planning action - it changes
+        nothing and returns the plan, a planId and a card. In ONE short message
+        show the plan (and its sample of page titles), then IMMEDIATELY call
+        run-plan with that planId (copy it EXACTLY, it is long) and
+        whatWillHappen = the card text word for word. Rovo shows the user a
+        single Accept/Decline card, and that card IS the confirmation. Never ask
+        "shall I go ahead?" in text. If they decline, say nothing was changed.
+        If a planning action returns "ask", put that question to the user and
+        plan again with their answer. 4. Which planning action: labels on pages
+        (add or remove) - page-labels; replacing text in pages (rename a
+        product, fix a link text, change a team name) - find-replace; many new
+        pages from a list of titles (one per line), under a parent page -
+        create-pages. 5. Report each receipt line word for word. Never say
+        finished unless finished is true. If finished is false, call
+        continue-plan with the SAME planId (no new plan, no new card) until
+        finished. If a result says blocked, stop and tell the user. If it says
+        busy, wait, then use job-status. 6. UNDO: when the user says "undo",
+        "reverse that" or "put it back" about a job, plan with undo-job
+        (fromPlanId = that job's planId), then run-plan as in rule 3. Undo
+        restores each page's version from before the job (pages edited since are
+        left alone and named), puts labels back, and moves pages the job created
+        to the space's trash. 7. If the user asks for something your actions
+        cannot do, say so plainly.
+      conversationStarters:
+        - How many pages in the HR space are labelled policy?
+        - Replace "Acme Corp" with "Acme Inc" in every page of the Legal space
+        - Add the label needs-review to every page in IT Operations that
+          mentions VPN
+        - Create pages Week 1, Week 2, Week 3 and Week 4 under "Employee
+          Onboarding"
+      actions:
+        - count-pages
+        - list-pages
+        - page-labels
+        - find-replace
+        - create-pages
+        - undo-job
+        - run-plan
+        - continue-plan
+        - job-status
+  action:
+    - key: count-pages
+      name: Count pages
+      function: count-pages-fn
+      actionVerb: GET
+      description: Counts every Confluence page a CQL query finds, page by page (no
+        25-result limit). Read-only.
+      inputs:
+        cql:
+          title: CQL
+          type: string
+          required: true
+          description: "Confluence query, for example: space = HR AND label = \"policy\""
+    - key: list-pages
+      name: List pages
+      function: list-pages-fn
+      actionVerb: GET
+      description: Lists every Confluence page (id and title) a CQL query finds, up to
+        2000. Read-only.
+      inputs:
+        cql:
+          title: CQL
+          type: string
+          required: true
+          description: "Confluence query, for example: space = ITO AND title ~ \"runbook\""
+    - key: page-labels
+      name: Plan adding or removing a label on many pages
+      function: pl-labels-fn
+      actionVerb: GET
+      description: Plans adding or removing one label on every page a CQL query finds.
+        Changes nothing; returns the plan, a planId and the card text for
+        run-plan.
+      inputs:
+        cql:
+          title: CQL
+          type: string
+          required: true
+          description: Which pages
+        label:
+          title: Label
+          type: string
+          required: true
+          description: One word, no spaces
+        op:
+          title: Add or remove
+          type: string
+          required: false
+          description: "add (default) or remove"
+    - key: find-replace
+      name: Plan find and replace in many pages
+      function: pl-replace-fn
+      actionVerb: GET
+      description: Plans replacing exact text in the body of every page a CQL query
+        finds (not in macros or code). Changes nothing; returns the plan, a
+        planId and the card text for run-plan.
+      inputs:
+        cql:
+          title: CQL
+          type: string
+          required: true
+          description: Which pages
+        find:
+          title: Find
+          type: string
+          required: true
+          description: The exact text to find (case-sensitive)
+        replace:
+          title: Replace with
+          type: string
+          required: true
+          description: The new text (may be empty to delete it)
+    - key: create-pages
+      name: Plan creating many pages
+      function: pl-create-fn
+      actionVerb: GET
+      description: Plans creating many pages from a list of titles, one per line, in a
+        space and optionally under a parent page. Changes nothing; returns the
+        plan, a planId and the card text for run-plan.
+      inputs:
+        space:
+          title: Space key
+          type: string
+          required: true
+          description: For example HR
+        titles:
+          title: Titles
+          type: string
+          required: true
+          description: One page title per line
+        parent:
+          title: Parent page
+          type: string
+          required: false
+          description: The parent page's title or id
+        body:
+          title: Body text
+          type: string
+          required: false
+          description: Optional text to put on every new page
+    - key: undo-job
+      name: Plan undoing a job
+      function: pl-undo-fn
+      actionVerb: GET
+      description: Plans undoing an earlier Heavy Lifter job - page versions restored
+        from history, labels put back, created pages moved to trash. Changes
+        nothing; returns the plan and card for run-plan.
+      inputs:
+        fromPlanId:
+          title: Job's planId
+          type: string
+          required: true
+          description: The planId of the job to undo, copied exactly
+    - key: run-plan
+      name: Run the plan the user just saw
+      function: run-plan-fn
+      actionVerb: UPDATE
+      description: Runs a plan made by a planning action. Rovo shows the user one
+        Accept/Decline card first; the card must carry the plan's own words
+        (whatWillHappen), or nothing changes.
+      inputs:
+        planId:
+          title: Plan ID
+          type: string
+          required: true
+          description: The planId the planning action returned - copied exactly
+        whatWillHappen:
+          title: What will happen
+          type: string
+          required: true
+          description: The plan's card text, word for word
+    - key: continue-plan
+      name: Continue a job the user already accepted
+      function: continue-plan-fn
+      actionVerb: GET
+      description: Carries on a job whose plan the user already accepted with
+        run-plan, when its receipt says more remain. Refuses plans that were
+        never accepted.
+      inputs:
+        planId:
+          title: Plan ID
+          type: string
+          required: true
+          description: The job's planId
+    - key: job-status
+      name: Job status
+      function: job-status-fn
+      actionVerb: GET
+      description: Says how far a job has got and its last receipt. Read-only.
+      inputs:
+        planId:
+          title: Plan ID
+          type: string
+          required: true
+          description: The job's planId
+  function:
+    - key: count-pages-fn
+      handler: conf.countPages
+    - key: list-pages-fn
+      handler: conf.listPages
+    - key: pl-labels-fn
+      handler: conf.planLabels
+    - key: pl-replace-fn
+      handler: conf.planReplace
+    - key: pl-create-fn
+      handler: conf.planCreatePages
+    - key: pl-undo-fn
+      handler: conf.planUndo
+    - key: run-plan-fn
+      handler: conf.runPlan
+    - key: continue-plan-fn
+      handler: conf.continuePlan
+    - key: job-status-fn
+      handler: conf.jobStatus
+permissions:
+  scopes:
+    - read:page:confluence # read a page's body, versions and labels (v2)
+    - write:page:confluence # save a page edit / create a page (v2)
+    - delete:page:confluence # undo of "create pages" moves them to the space's trash (v2, not purge)
+    - search:confluence # CQL search (v1 content/search)
+    - read:space:confluence # space key -> id (v2)
+    - read:label:confluence # a page's labels (v2 GET /pages/{id}/labels - required by forge lint, 2026-12-12)
+    - write:confluence-content # add / remove a label (v1 label endpoints)
+    - storage:app
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/c76898c9-071a-4a6f-9f2d-46e1c2cab230

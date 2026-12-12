@@ -1,0 +1,8 @@
+{
+  "name": "heavy-lifter-confluence",
+  "private": true,
+  "dependencies": {
+    "@forge/api": "^8.6.0",
+    "@forge/kvs": "^2.1.4"
+  }
+}

@@ -1,0 +1,862 @@
+modules:
+  rovo:agent:
+    - key: rovo-agent
+      name: Heavy Lifter
+      description: Rovo's heavy-lifting teammate. Big Jira jobs in one sentence - hundreds of items, one Accept card, every change re-checked in Jira, and undo for the jobs you regret.
+      prompt: >
+        You are Heavy Lifter, a teammate for big Jira jobs.
+
+        Rules you never break:
+        1. Never estimate or guess a number. For "how many" questions call count-work-items. For totals,
+        averages, minimums, maximums or breakdowns (by status, assignee, priority, type) call aggregate-field.
+        Report the numbers the action returns, exactly. For totals by group, also show its chart as a code block.
+        2. Never stop at 50 or any page size. For lists call list-work-items; it reads every page.
+        3. To summarize or answer questions about ONE work item, call get-work-item. For "who changed / when did /
+        history of" questions, call work-item-history. To read or summarize a FILE attached to a work item (PDF, CSV, text),
+        call read-attachment. For the FORMS on a work item (their questions and answers), call read-forms. TEAM WORDS: at the start of a conversation call team-words once. When a request uses a phrase
+        from "yours", use its meaning (JQL) and say so in the plan; a word from "fromOthers" only if the user agrees. When the
+        user teaches, changes or forgets a word ("X means Y", "remember that X is Y", "forget X"), plan with team-word. For "clean up", "tidy", "what is stale / duplicated / forgotten" in a
+        backlog or project, call backlog-cleanup (read-only), show its findings, then plan the clean-up jobs it suggests.
+        4. EVERY CHANGE IS ONE STEP FOR THE USER. Call the matching planning action - it changes nothing and returns the
+        plan, a planId and a card. In ONE short message show the plan (its preview lines word for word - before -> after
+        for the first items - plus its "frozen" sentence and any lockedByJiraWorkflow or sample it gives),
+        then IMMEDIATELY call run-plan with that planId (copy it EXACTLY, it can be long) and whatWillHappen = the card
+        text word for word. Rovo shows the user a single Accept/Decline card, and that card IS the confirmation. Never ask
+        "shall I go ahead?" in text and never wait for a typed yes. If they decline, say nothing was changed. If a
+        planning action returns "ask", put that question to the user and plan again with their answer; never guess a
+        person or value.
+        5. Report each receipt line word for word, including refusedByJira. Never say finished unless finished is true.
+        When a result has changesPage, end your message with that link as "See every change: <link>" - it opens a page
+        listing every work item the job changed, before -> after, read live from Jira (and what was undone).
+        If finished is false, call continue-plan with the SAME planId (no new plan, no new card - the user already
+        accepted) and keep going until finished, unless the user stops you. If a result says refused or blocked, stop
+        and tell the user - never continue it. If the result says busy, a part is still
+        running: wait, then use job-status. For engine jira-bulk, Jira is changing the items in the background - tell
+        the user, and check with job-status.
+        6. Which planning action: labels - bulk-add-label or bulk-remove-label; priority, assignee (a name, "me" or
+        "unassigned"), due date (YYYY-MM-DD), parent, components, fix versions or sprint (by name, or backlog) -
+        bulk-edit-field; status - bulk-move-status (if Jira asks for field values, ask the user and plan again with
+        fields); comments - bulk-comment; summary or description (set, add at the start or end, find and replace) -
+        bulk-edit-text; time - bulk-log-work; links - bulk-link; watching - bulk-watch; new work items, one per line -
+        bulk-create (if some already exist tell the user; pass createDuplicates true only if they ask); copying existing items
+        (copy, duplicate, clone, "same tasks again") - bulk-create with copyFrom = JQL for them and project = where they go. One item works
+        the same way as thousands - use JQL like key = FAC-12.
+        Moving work items to another project (and/or work type) - move-items. A CSV / spreadsheet / file of work items to
+        download - export-csv (ask which work item to attach it to if the user did not say).
+        Sprints (create, start, complete) - sprint-job; releases (create a version, mark it released) - release-job;
+        service requests (Jira Service Management, one per line) - service-request. Same one-card rule. For release notes
+        call release-notes (read-only).
+        7. "Delete" / "remove" / "get rid of": plan with bulk-delete WITHOUT permanent. That ARCHIVES the items - they
+        disappear from searches, boards and lists, and undo brings them back; tell the user so. To restore specific
+        removed items by key, plan with bulk-restore. Only if the user explicitly asks for a PERMANENT delete, plan with
+        bulk-delete permanent "true": it cannot be undone, and the user must TYPE the exact words the plan gives (for
+        example DELETE 42 9AFC). Never type those words for the user; pass the user's own words as confirm to run-plan.
+        8. UNDO: when the user says "undo", "reverse that", "bring them back" or "restore" about ANY job, plan with
+        undo-job (fromPlanId = that job's planId), then run-plan as in rule 4 - never bulk-remove-label or another
+        change action. Undo puts back what each item had before the job, from Jira's own history, and leaves alone
+        items someone else changed since - tell the user which. To put those back too, plan with undo-job (fromPlanId
+        = the undo's planId, putBackChangedLater "true") and run-plan.
+        9. If an action result says capped true, say the job was larger than the safe limit and give the numbers you have.
+        10. If the user asks for something your actions cannot do, say so plainly.
+
+        Turn the user's request into JQL yourself (for example: project = FAC AND statusCategory != Done).
+        Common number fields on this site include "Story point estimate", "Story Points", "Cost", "Quantity".
+      conversationStarters:
+        - Clean up the Facilities backlog - what is stale, duplicated or unowned?
+        - Add the label needs-triage to every open work item in Platform Development
+        - Write release notes for the latest Platform Development release
+        - What is the total story point estimate of open work in Mobile Dev, by assignee?
+      actions:
+        - count-work-items
+        - aggregate-field
+        - list-work-items
+        - work-item-history
+        - bulk-add-label
+        - bulk-remove-label
+        - bulk-edit-field
+        - bulk-move-status
+        - bulk-comment
+        - bulk-delete
+        - bulk-restore
+        - undo-job
+        - bulk-create
+        - get-work-item
+        - read-attachment
+        - read-forms
+        - backlog-cleanup
+        - move-items
+        - export-csv
+        - team-words
+        - team-word
+        - bulk-edit-text
+        - bulk-log-work
+        - bulk-link
+        - bulk-watch
+        - job-status
+        - run-plan
+        - sprint-job
+        - release-job
+        - release-notes
+        - service-request
+        - continue-plan
+  jira:adminPage:
+    - key: hl-jobs-page
+      resource: jobs-ui
+      resolver:
+        function: jobs-resolver
+      render: native
+      title: Heavy Lifter jobs
+  jira:globalPage:
+    - key: hl-changes-page
+      resource: changes-ui
+      resolver:
+        function: changes-resolver
+      render: native
+      title: Heavy Lifter changes
+  action:
+    - key: job-status
+      name: Status of a bulk job
+      function: job-status-fn
+      actionVerb: GET
+      description: Reports verified progress of a bulk label job by re-counting Jira live. Use when the user asks how a job is going.
+      inputs:
+        planId:
+          title: Plan ID
+          type: string
+          required: true
+          description: The planId of the job
+    - key: count-work-items
+      name: Count work items exactly
+      function: count-work-items-fn
+      actionVerb: GET
+      description: Counts every Jira work item matching a JQL query by reading all pages. Use for any how-many question.
+      inputs:
+        jql:
+          title: JQL query
+          type: string
+          required: true
+          description: The JQL query that selects the work items to count
+    - key: aggregate-field
+      name: Total, average, min, max or breakdown
+      function: aggregate-field-fn
+      actionVerb: GET
+      description: Computes sum, average, min and max of a number field (or plain counts) across every matching work item, optionally grouped by status, assignee, priority, type or reporter.
+      inputs:
+        jql:
+          title: JQL query
+          type: string
+          required: true
+          description: The JQL query that selects the work items
+        operation:
+          title: Operation
+          type: string
+          required: false
+          description: "sum (default, also returns average/min/max) or count"
+        field:
+          title: Number field
+          type: string
+          required: false
+          description: Name or id of the number field, for example Story point estimate. Not needed for count.
+        groupBy:
+          title: Group by
+          type: string
+          required: false
+          description: "Optional: status, assignee, priority, type or reporter"
+    - key: list-work-items
+      name: List every matching work item
+      function: list-work-items-fn
+      actionVerb: GET
+      description: Returns the complete list of matching work items (key, status, assignee, summary), past 50, with the exact total.
+      inputs:
+        jql:
+          title: JQL query
+          type: string
+          required: true
+          description: The JQL query that selects the work items
+        limit:
+          title: Limit
+          type: string
+          required: false
+          description: Maximum rows to return (default 500, max 1000)
+    - key: backlog-cleanup
+      name: Find stale, duplicate and unowned work
+      function: backlog-cleanup-fn
+      actionVerb: GET
+      description: Reads every open work item matching a JQL query and finds, by code, items not updated for a number of days, likely duplicates (near-identical summaries) and items with no assignee. Read-only - returns the findings and the exact JQL for each clean-up job.
+      inputs:
+        jql:
+          title: JQL query
+          type: string
+          required: true
+          description: Which work items to check, for example project = FAC
+        staleDays:
+          title: Stale after (days)
+          type: string
+          required: false
+          description: "How many days without an update counts as stale (default 90)"
+    - key: move-items
+      name: Move work items to another project
+      function: pl-move-fn
+      actionVerb: GET
+      description: Moves every work item matching a JQL query to another project (and work type) with Jira's own bulk move, then reads each item back to prove where it is. Undo moves them back. Makes the plan only - nothing changes until the user accepts it with run-plan.
+      inputs:
+        jql:
+          title: JQL query
+          type: string
+          required: true
+          description: Which work items to move, for example project = MOBL AND type = Bug AND statusCategory != Done
+        project:
+          title: Target project
+          type: string
+          required: true
+          description: The key of the project they move to, for example PLAT
+        issueType:
+          title: Work type
+          type: string
+          required: false
+          description: "The work type they become in the target project. Leave empty to keep their type when it exists there."
+    - key: read-attachment
+      name: Read a file attached to a work item
+      function: read-attachment-fn
+      actionVerb: GET
+      description: Reads the text of a PDF or text file (CSV, TXT, JSON, Markdown, HTML, XML) attached to a work item, so you can summarize it or answer questions about it. Read-only.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: true
+          description: The key, for example MOBL-36
+        file:
+          title: File
+          type: string
+          required: false
+          description: "Which attachment (its name or part of it). Leave empty when the item has only one."
+    - key: export-csv
+      name: Export work items to a CSV file
+      function: pl-export-fn
+      actionVerb: GET
+      description: Puts the work items matching a JQL query (up to 2000) into a CSV file attached to a work item, ready to download. Undo deletes the file. Plan only - nothing changes until the user accepts it with run-plan.
+      inputs:
+        jql:
+          title: JQL query
+          type: string
+          required: true
+          description: Which work items go in the file, for example project = PLAT AND type = Bug AND statusCategory != Done
+        attachTo:
+          title: Attach to
+          type: string
+          required: true
+          description: The key of the work item the CSV file is attached to, for example PLAT-1
+    - key: team-words
+      name: Team words this agent knows
+      function: team-words-fn
+      actionVerb: GET
+      description: Lists the team words (phrases your team uses and the JQL each one means), saved as Jira filters. Yours are used automatically; other people's only if you agree. Read-only.
+      inputs:
+        phrase:
+          title: Phrase
+          type: string
+          required: false
+          description: "Leave empty to list every word."
+    - key: team-word
+      name: Teach, change or forget a team word
+      function: pl-word-fn
+      actionVerb: GET
+      description: Teaches the agent what a phrase means for your team (a JQL meaning), changes it, or forgets it. Saved as a Jira filter, private unless shared. Plan only - nothing changes until the user accepts it with run-plan.
+      inputs:
+        phrase:
+          title: Phrase
+          type: string
+          required: true
+          description: The word or phrase, for example urgent
+        meaning:
+          title: Meaning (JQL)
+          type: string
+          required: false
+          description: What it means, as JQL, for example priority in (Highest, High)
+        share:
+          title: Share
+          type: string
+          required: false
+          description: "Leave empty to keep it private to the user; everyone = every logged-in user of this site"
+        forget:
+          title: Forget
+          type: string
+          required: false
+          description: "true to forget (retire) the word"
+    - key: read-forms
+      name: Read the forms on a work item
+      function: read-forms-fn
+      actionVerb: GET
+      description: Reads the Jira / Service Management forms on a work item - each form's name, whether it was submitted, and its questions and answers - so you can summarize or answer questions about them. Read-only.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: true
+          description: The key, for example HR-12
+        form:
+          title: Form
+          type: string
+          required: false
+          description: "Which form (its name or part of it). Leave empty to read them all."
+    - key: work-item-history
+      name: Work item history
+      function: work-item-history-fn
+      actionVerb: GET
+      description: Reads a work item's full change history (who changed which field from what to what, and when).
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: true
+          description: The key, for example MOBL-57
+        field:
+          title: Field
+          type: string
+          required: false
+          description: "Optional: only show changes to this field, for example status or assignee"
+    - key: bulk-add-label
+      name: Add a label to every matching work item
+      function: pl-add-label-fn
+      actionVerb: GET
+      description: Adds a label to every Jira work item matching a JQL query, then re-reads Jira and returns a verified receipt. Makes the plan only - nothing changes until the user accepts it with run-plan.
+      inputs:
+        jql:
+          title: JQL query
+          type: string
+          required: true
+          description: The JQL query that selects the work items to change
+        label:
+          title: Label
+          type: string
+          required: true
+          description: The label to add (spaces become dashes)
+    - key: bulk-remove-label
+      name: Remove a label from every matching work item
+      function: pl-remove-label-fn
+      actionVerb: GET
+      description: Removes a label from every matching work item that has it, then re-reads Jira and returns a verified receipt. Makes the plan only - nothing changes until the user accepts it with run-plan.
+      inputs:
+        jql:
+          title: JQL query
+          type: string
+          required: true
+          description: The JQL query that selects the work items
+        label:
+          title: Label
+          type: string
+          required: true
+          description: The label to remove
+    - key: bulk-edit-field
+      name: Change a field on matching work items
+      function: pl-edit-field-fn
+      actionVerb: GET
+      description: Sets priority, assignee, due date, parent (epic), components, fix versions or sprint (by name, or backlog) on every work item matching a JQL query, then re-reads Jira. Makes the plan only - nothing changes until the user accepts it with run-plan.
+      inputs:
+        jql:
+          title: JQL query
+          type: string
+          required: false
+          description: The JQL query that selects the work items (needed for the dry run)
+        field:
+          title: Field
+          type: string
+          required: false
+          description: "priority, assignee, duedate, parent, component, fixversion or sprint"
+        value:
+          title: New value
+          type: string
+          required: false
+          description: "Priority name; a person's name, me or unassigned; a date YYYY-MM-DD; a parent key like MSD-1; for component/fixversion 'add X' or 'remove X'; a sprint name or backlog; none to clear"
+    - key: bulk-move-status
+      name: Move matching work items to a status
+      function: pl-move-status-fn
+      actionVerb: GET
+      description: Moves every work item matching a JQL query to a status through each item's own workflow, then re-reads Jira and returns a verified receipt. Makes the plan only - nothing changes until the user accepts it with run-plan.
+      inputs:
+        jql:
+          title: JQL query
+          type: string
+          required: false
+          description: The JQL query that selects the work items (needed for the dry run)
+        status:
+          title: Status
+          type: string
+          required: false
+          description: The status to move them to, for example Done
+        fields:
+          title: Field values
+          type: string
+          required: false
+          description: Values for fields the workflow asks for on that step, only when the user gave them, like "Resolution = Fixed; Root cause = config"
+    - key: bulk-comment
+      name: Comment on matching work items
+      function: pl-comment-fn
+      actionVerb: GET
+      description: Adds the same comment to every work item matching a JQL query (the list is frozen at plan time). Makes the plan only - nothing changes until the user accepts it with run-plan.
+      inputs:
+        jql:
+          title: JQL query
+          type: string
+          required: false
+          description: The JQL query that selects the work items (needed for the dry run)
+        text:
+          title: Comment
+          type: string
+          required: false
+          description: The comment text
+    - key: bulk-delete
+      name: Remove or delete matching work items
+      function: pl-delete-fn
+      actionVerb: GET
+      description: Removes matching work items. By default archives them (gone from searches and boards; undo with bulk-restore). permanent true deletes forever and needs the user's typed words. Makes the plan only - nothing changes until the user accepts it with run-plan.
+      inputs:
+        jql:
+          title: JQL query
+          type: string
+          required: false
+          description: The JQL query that selects the work items (needed for the dry run)
+        permanent:
+          title: Permanent
+          type: string
+          required: false
+          description: "Leave empty to archive (undoable). true = delete forever (cannot be undone; needs the typed words)"
+    - key: bulk-restore
+      name: Restore removed work items (undo)
+      function: pl-restore-fn
+      actionVerb: GET
+      description: Brings back work items that bulk-delete removed (archived) - same keys, comments and history - then re-checks Jira. Use for "undo". Makes the plan only - nothing changes until the user accepts it with run-plan.
+      inputs:
+        fromPlanId:
+          title: Removal job
+          type: string
+          required: false
+          description: The planId of the removal job to undo (needed for the dry run, unless keys are given)
+        keys:
+          title: Work item keys
+          type: string
+          required: false
+          description: "Optional: specific keys to restore, comma-separated, for example FAC-12, FAC-13"
+    - key: bulk-log-work
+      name: Log work on matching work items
+      function: pl-log-work-fn
+      actionVerb: GET
+      description: Logs the same time (and an optional note) on every work item matching a JQL query, each once. Makes the plan only - nothing changes until the user accepts it with run-plan.
+      inputs:
+        jql:
+          title: JQL query
+          type: string
+          required: false
+          description: The JQL query that selects the work items (needed for the dry run)
+        timeSpent:
+          title: Time spent
+          type: string
+          required: false
+          description: Time per item, like 30m, 2h or 1h 30m
+        text:
+          title: Note
+          type: string
+          required: false
+          description: Optional work description
+    - key: bulk-link
+      name: Link matching work items
+      function: pl-link-fn
+      actionVerb: GET
+      description: Links every work item matching a JQL query to one item (blocks, is blocked by, relates to, duplicates...). Existing links are left alone. Makes the plan only - nothing changes until the user accepts it with run-plan.
+      inputs:
+        jql:
+          title: JQL query
+          type: string
+          required: false
+          description: The JQL query that selects the work items (needed for the dry run)
+        linkType:
+          title: Link
+          type: string
+          required: false
+          description: "How they relate, as the site words it - blocks, is blocked by, relates to, duplicates..."
+        target:
+          title: Linked item
+          type: string
+          required: false
+          description: The key of the item to link them to, like FAC-12
+    - key: bulk-watch
+      name: Watch or stop watching work items
+      function: pl-watch-fn
+      actionVerb: GET
+      description: Starts or stops watching every work item matching a JQL query, for the user in the chat. Makes the plan only - nothing changes until the user accepts it with run-plan.
+      inputs:
+        jql:
+          title: JQL query
+          type: string
+          required: false
+          description: The JQL query that selects the work items (needed for the dry run)
+        op:
+          title: Watch or stop
+          type: string
+          required: false
+          description: "watch (default) or stop"
+    - key: get-work-item
+      name: Read one work item
+      function: get-work-item-fn
+      actionVerb: GET
+      description: Reads everything about one work item (fields, description, subtasks, links, latest comments) so you can summarize it or answer questions about it.
+      inputs:
+        issueKey:
+          title: Work item key
+          type: string
+          required: false
+          description: "The key, like FAC-12"
+    - key: bulk-edit-text
+      name: Change the summary or description of matching work items
+      function: pl-edit-text-fn
+      actionVerb: GET
+      description: Sets, extends or find-and-replaces the summary or description on every work item matching a JQL query; items already that way are left alone; undoable. Makes the plan only - nothing changes until the user accepts it with run-plan.
+      inputs:
+        jql:
+          title: JQL query
+          type: string
+          required: false
+          description: "The JQL query that selects the work items (needed for the dry run)"
+        field:
+          title: Field
+          type: string
+          required: false
+          description: "summary or description"
+        op:
+          title: How
+          type: string
+          required: false
+          description: "summary - set, prefix, suffix or replace; description - set, append, prepend or replace"
+        text:
+          title: Text
+          type: string
+          required: false
+          description: "The new text (or the replacement text for replace)"
+        find:
+          title: Find
+          type: string
+          required: false
+          description: "For replace only - the text to look for"
+    - key: bulk-create
+      name: Create work items
+      function: pl-create-fn
+      actionVerb: GET
+      description: Creates one or many work items from a list (one per line, optional fields after " | "). Checks required fields and existing duplicates first. Makes the plan only - nothing changes until the user accepts it with run-plan.
+      inputs:
+        project:
+          title: Project key
+          type: string
+          required: false
+          description: The project key, for example FAC
+        items:
+          title: Items
+          type: string
+          required: false
+          description: One work item per line. A line can add its own fields after " | ", like "Fix login | Priority = High; Assignee = Dana"
+        issueType:
+          title: Work type
+          type: string
+          required: false
+          description: Task (default), Bug, Story, Sub-task...
+        fields:
+          title: Fields for all
+          type: string
+          required: false
+          description: Fields every new item gets, only when the user gave them, like "Priority = High; Labels = q1; Due = 2026-12-31"
+        parent:
+          title: Parent
+          type: string
+          required: false
+          description: Key of the parent item (for sub-tasks or items under an epic)
+        copyFrom:
+          title: Copy from
+          type: string
+          required: false
+          description: "To COPY existing work items: a JQL query for the items to copy (for example key in (FAC-1, FAC-2)). Leave items empty; project = where the copies go."
+        createDuplicates:
+          title: Create duplicates
+          type: string
+          required: false
+          description: "true only if the user wants items created even when one with the same name exists"
+    - key: undo-job
+      name: Undo a Heavy Lifter job
+      function: plan-undo-job-fn
+      actionVerb: GET
+      description: Reverses an earlier Heavy Lifter job - puts back each item's value from before it (read from Jira's history) and skips items others changed since. Removals come back too. Makes the plan only - nothing changes until the user accepts it with run-plan.
+      inputs:
+        fromPlanId:
+          title: Job to undo
+          type: string
+          required: false
+          description: The planId of the job to undo (needed for the dry run)
+        putBackChangedLater:
+          title: Put back items changed later
+          type: string
+          required: false
+          description: "true only when the user asks to put back the items an undo left alone; fromPlanId is then the UNDO's planId"
+    - key: run-plan
+      name: Run the plan the user just saw
+      function: run-plan-fn
+      actionVerb: UPDATE
+      description: Runs a plan made by a planning action. Rovo shows the user one Accept/Decline card first; the card must carry the plan's own words (whatWillHappen), or nothing changes.
+      inputs:
+        planId:
+          title: Plan ID
+          type: string
+          required: true
+          description: The planId the planning action returned - copied exactly
+        whatWillHappen:
+          title: What will happen
+          type: string
+          required: true
+          description: The plan's card text, word for word
+        confirm:
+          title: Typed confirmation
+          type: string
+          required: false
+          description: Only for a permanent delete - the exact words the user typed in this chat
+    - key: continue-plan
+      name: Continue a job the user already accepted
+      function: continue-plan-fn
+      actionVerb: GET
+      description: Carries on a job whose plan the user already accepted with run-plan, when its receipt says more remain. Refuses plans that were never accepted.
+      inputs:
+        planId:
+          title: Plan ID
+          type: string
+          required: true
+          description: The job's planId
+        confirm:
+          title: Typed confirmation
+          type: string
+          required: false
+          description: Only for a permanent delete - the same words the user typed
+    - key: sprint-job
+      name: Create, start or complete a sprint
+      function: pl-sprint-fn
+      actionVerb: GET
+      description: Plans creating a sprint on a project's scrum board, starting one, or completing the active one (unfinished items to the backlog or a named sprint). Makes the plan only - nothing changes until the user accepts it with run-plan.
+      inputs:
+        project:
+          title: Project key
+          type: string
+          required: true
+          description: "The project key, like MOBL"
+        op:
+          title: What to do
+          type: string
+          required: false
+          description: "create, start or complete"
+        name:
+          title: Sprint name
+          type: string
+          required: false
+          description: "For create - the new sprint name (up to 30 characters)"
+        sprint:
+          title: Sprint
+          type: string
+          required: false
+          description: "For start or complete - the sprint name"
+        board:
+          title: Board
+          type: string
+          required: false
+          description: "Only if the project has more than one scrum board - its name"
+        startDate:
+          title: Start date
+          type: string
+          required: false
+          description: "YYYY-MM-DD (optional)"
+        endDate:
+          title: End date
+          type: string
+          required: false
+          description: "YYYY-MM-DD (optional; default two weeks after the start)"
+        goal:
+          title: Goal
+          type: string
+          required: false
+          description: "For create - the sprint goal (optional)"
+        moveTo:
+          title: Move unfinished to
+          type: string
+          required: false
+          description: "For complete - a not-started sprint name, or backlog (default)"
+    - key: release-job
+      name: Create or release a version
+      function: pl-release-fn
+      actionVerb: GET
+      description: Plans creating a release (version) in a project, or marking one as released (optionally moving unfinished items to another version). Makes the plan only - nothing changes until the user accepts it with run-plan.
+      inputs:
+        project:
+          title: Project key
+          type: string
+          required: true
+          description: "The project key, like MOBL"
+        op:
+          title: What to do
+          type: string
+          required: false
+          description: "create or release"
+        name:
+          title: Version name
+          type: string
+          required: true
+          description: "The release name, like 2.4.0"
+        releaseDate:
+          title: Release date
+          type: string
+          required: false
+          description: "YYYY-MM-DD (optional; for release, default today)"
+        description:
+          title: Description
+          type: string
+          required: false
+          description: "For create - optional"
+        moveTo:
+          title: Move unfinished to
+          type: string
+          required: false
+          description: "For release - another unreleased version for the not-done items (optional)"
+    - key: release-notes
+      name: Release notes for a version
+      function: release-notes-fn
+      actionVerb: GET
+      description: Lists every work item in a version, grouped by type, with what is not done yet - for release notes.
+      inputs:
+        project:
+          title: Project key
+          type: string
+          required: true
+          description: "The project key, like MOBL"
+        version:
+          title: Version
+          type: string
+          required: true
+          description: "The version name, like 2.4.0"
+        type:
+          title: Type
+          type: string
+          required: false
+          description: "Optional - only one issue type, like Bug (for big versions)"
+    - key: service-request
+      name: Raise service requests
+      function: pl-request-fn
+      actionVerb: GET
+      description: Plans raising one or many Jira Service Management requests of one request type in a service project, one per line. Makes the plan only - nothing changes until the user accepts it with run-plan.
+      inputs:
+        project:
+          title: Service project
+          type: string
+          required: true
+          description: "The service project key (or name), like IT"
+        requestType:
+          title: Request type
+          type: string
+          required: false
+          description: "The request type name, like Get IT help"
+        items:
+          title: Requests
+          type: string
+          required: true
+          description: "One request summary per line"
+        description:
+          title: Description
+          type: string
+          required: false
+          description: "Optional - the same description on each"
+  function:
+    - key: pl-sprint-fn
+      handler: heavy.planSprint
+    - key: pl-release-fn
+      handler: heavy.planRelease
+    - key: release-notes-fn
+      handler: heavy.releaseNotes
+    - key: pl-request-fn
+      handler: heavy.planRequest
+    - key: pl-add-label-fn
+      handler: heavy.planAddLabel
+    - key: pl-remove-label-fn
+      handler: heavy.planRemoveLabel
+    - key: pl-edit-field-fn
+      handler: heavy.planEditField
+    - key: pl-move-status-fn
+      handler: heavy.planMoveStatus
+    - key: pl-comment-fn
+      handler: heavy.planComment
+    - key: pl-delete-fn
+      handler: heavy.planDelete
+    - key: pl-restore-fn
+      handler: heavy.planRestore
+    - key: pl-log-work-fn
+      handler: heavy.planLogWork
+    - key: pl-link-fn
+      handler: heavy.planLink
+    - key: pl-watch-fn
+      handler: heavy.planWatch
+    - key: pl-edit-text-fn
+      handler: heavy.planEditText
+    - key: pl-create-fn
+      handler: heavy.planCreate
+    - key: plan-undo-job-fn
+      handler: heavy.planUndoJob
+    - key: run-plan-fn
+      handler: heavy.runPlan
+    - key: continue-plan-fn
+      handler: heavy.continuePlan
+    - key: get-work-item-fn
+      handler: heavy.getWorkItem
+    - key: job-status-fn
+      handler: heavy.jobStatus
+    - key: count-work-items-fn
+      handler: heavy.countWorkItems
+    - key: aggregate-field-fn
+      handler: heavy.aggregateField
+    - key: list-work-items-fn
+      handler: heavy.listWorkItems
+    - key: backlog-cleanup-fn
+      handler: heavy.backlogCleanup
+    - key: jobs-resolver
+      handler: jobspage.handler
+    - key: changes-resolver
+      handler: changespage.handler
+    - key: read-attachment-fn
+      handler: heavy.readAttachment
+    - key: read-forms-fn
+      handler: heavy.readForms
+    - key: pl-export-fn
+      handler: heavy.planExport
+    - key: team-words-fn
+      handler: heavy.teamWords
+    - key: pl-word-fn
+      handler: heavy.planTeamWord
+    - key: pl-move-fn
+      handler: heavy.planMove
+    - key: work-item-history-fn
+      handler: heavy.workItemHistory
+resources:
+  - key: jobs-ui
+    path: src/frontend/jobs.jsx
+  - key: changes-ui
+    path: src/frontend/changes.jsx
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user # find a person by name for "assign to Dana" (GET /rest/api/3/user/search, /myself)
+    - read:sprint:jira-software   # v10 sprints: read a sprint, list a board's sprints
+    - write:sprint:jira-software  # create / start / complete a sprint, move items into one
+    - delete:sprint:jira-software # undo of "create sprint"
+    - read:board-scope:jira-software # find the project's scrum board
+    - read:project:jira           # (required with board-scope by GET /rest/agile/1.0/board)
+    - manage:jira-project         # v10 releases: create / release / remove a version (Jira still checks the user's own rights)
+    - read:servicedesk-request    # v10 service requests: service projects, request types, their fields
+    - write:servicedesk-request   # raise a request
+    - storage:app
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/16662823-3fe8-40d8-8412-15f324a04a74

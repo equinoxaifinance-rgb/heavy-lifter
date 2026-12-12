@@ -779,7 +779,8 @@ async function findLockedGroups(draft) {
     return editable ? null : { ...c, clause, sample: hit.id };
   });
   const locked = checked.filter((c) => c && !c.unchecked);
-  for (const l of locked) l.count = await approxCount(`${scope} AND ${l.clause}`);
+  // v29n: counted in parallel, and a count never starts past the deadline (an uncounted locked group is still left out).
+  await pool(locked, 10, async (l) => { l.count = Date.now() > until ? null : await approxCount(`${scope} AND ${l.clause}`); });
   return { locked, unchecked: checked.filter((c) => c && c.unchecked).length + Math.max(0, combos.length - MAX_COMBOS) + skipped, groups: combos.length, ms: Date.now() - started };
 }
 
@@ -1241,16 +1242,17 @@ async function bulkLabel(payload, mode, context, buildDraft = labelDraft) {
     const salt = randomBytes(12).toString('base64url');
     const newPlanId = person ? `${rand}.${toToken({ a: person.accountId, n: person.displayName, s: salt })}` : rand;
     if (person) draft.storedValue = { fingerprint: fingerprint(salt, person.accountId) };
-    await savePlan(newPlanId, { ...draft, lockedCount, lockedGroups: scan.locked.map((l) => `${l.count} ${l.issuetype} in ${l.status} (${l.project})`), needed: count, skipKeys: [], errors: [], chunks: 0, status: 'planned', createdAt: new Date().toISOString() });
+    await savePlan(newPlanId, { ...draft, lockedCount, lockedGroups: scan.locked.map((l) => `${l.count == null ? 'some' : l.count} ${l.issuetype} in ${l.status} (${l.project})`), needed: count, skipKeys: [], errors: [], chunks: 0, status: 'planned', createdAt: new Date().toISOString() });
     console.log(`[heavy-lifter] plan=${rand} lockScan groups=${scan.groups} locked=${scan.locked.length} lockedItems=${lockedCount} unchecked=${scan.unchecked} ms=${scan.ms}`);
     const label = draft.label;
     return {
-      plan: !draft.kind ? `${mode === 'add' ? 'Add' : 'Remove'} label "${label}" ${mode === 'add' ? 'to' : 'from'} ${count} work items that still need it`
-        : `${describeChange(draft).doing[0].toUpperCase()}${describeChange(draft).doing.slice(1)} on ${count} work items that still need it`,
+      plan: (!draft.kind ? `${mode === 'add' ? 'Add' : 'Remove'} label "${label}" ${mode === 'add' ? 'to' : 'from'} ${count} work items that still need it`
+        : `${describeChange(draft).doing[0].toUpperCase()}${describeChange(draft).doing.slice(1)} on ${count} work items that still need it`)
+        + (scan.unchecked ? ' (Jira\'s edit locks were not all checked in time: any locked item will be refused and named, never forced.)' : ''), // v29n
       ...(draft.kind === 'status' ? { note: 'Status moves follow each item\'s own workflow, one item at a time (Jira\'s bulk engine skips workflow steps that have a screen). Items with no path to that status, or whose step asks for extra fields, are refused and reported - never forced.' } : {}),
       planId: newPlanId, sample, capped, preview,
       frozen: `Only these ${count} items will be touched, even if more match the query later; any of them that changes before the job reaches it is left alone and named.`,
-      ...(lockedCount ? { lockedByJiraWorkflow: `${lockedCount} more items match, but Jira's workflow does not allow editing them in their current status, so they are left out: ${scan.locked.map((l) => `${l.count} ${l.issuetype} in status ${l.status}`).join('; ')}.` } : {}),
+      ...(lockedCount || scan.locked.some((l) => l.count == null) ? { lockedByJiraWorkflow: `${scan.locked.some((l) => l.count == null) ? 'Some more items' : `${lockedCount} more items`} match, but Jira's workflow does not allow editing them in their current status, so they are left out: ${scan.locked.map((l) => `${l.count == null ? 'some' : l.count} ${l.issuetype} in status ${l.status}`).join('; ')}.` } : {}),
       next: `To apply, confirm and I will start it with dryRun false and planId ${newPlanId}.`
     };
   }

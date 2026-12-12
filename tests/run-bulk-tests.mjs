@@ -97,13 +97,15 @@ function makeJira(opts = {}) {
   const pending = [];
   const view = (issue) => (opts.lag ? issue.indexed : issue.labels);
   const groupHit = (txt, issue) => {
-    const projs = [...txt.matchAll(/project = "([^"]+)"/g)].map((m) => m[1].toUpperCase()), ty = (txt.match(/issuetype = "([^"]+)"/) || [])[1], st = (txt.match(/status = "([^"]+)"/) || [])[1];
-    return (!projs.length || projs.includes(String(issue.project || 'FAC').toUpperCase())) && (!ty || ty === issue.type) && (!st || st === issue.status);
+    const proj = (txt.match(/project = "([^"]+)"/) || [])[1], ty = (txt.match(/issuetype = "([^"]+)"/) || [])[1], st = (txt.match(/status = "([^"]+)"/) || [])[1];
+    return (!proj || proj === 'FAC') && (!ty || ty === issue.type) && (!st || st === issue.status);
   };
   function matches(jql, issue) {
     if (issue.gone || issue.archived) return false;
     { const pjs = [...jql.matchAll(/(?:^|\(|AND |OR )project\s*=\s*"?([A-Za-z][A-Za-z0-9_]*)"?/gi)].map((m) => m[1].toUpperCase()); if (pjs.length && !pjs.includes(String(issue.project || 'FAC').toUpperCase())) return false; } // v29j: project clauses filter (either OR order, any case), like live Jira
-    { const pe = jql.match(/(?:^|\(|AND )priority\s*=\s*"?([A-Za-z]+)"?/i); if (pe && String(issue.priority || '').toLowerCase() !== pe[1].toLowerCase()) return false; } // v29l: a priority clause filters, like live Jira
+    // KNOWN MOCK LIMITS (v29n, Codex review): this matcher does not evaluate AND/OR grouping across fields - e.g. a quoted
+    // unknown priority, or "project = X OR project = FAC" with quotes, can match differently from live Jira. The product never
+    // relies on search to detect an unknown name: Jira's strict check (jql/parse, mocked below) answers that first.
     if (issue.hiddenUntil && issue.hiddenUntil > log.searches) return false; // just created: search has not caught up
     if (/statusCategory != Done/.test(jql) && CAT[String(issue.status).toLowerCase()] === 'done') return false;
     { const fv = jql.match(/fixVersion = (\d+)/); if (fv) { const v = (log.versions || []).find((x) => x.id === fv[1]); if (!v || !(issue.fixVersions || []).includes(v.name)) return false; } }
@@ -193,6 +195,7 @@ function makeJira(opts = {}) {
     if (p === '/rest/api/3/project/FAC/statuses') return ok(['Task', 'Incident'].map((name) => ({ name, statuses: [{ name: 'Open' }, { name: 'Closed' }] })));
     const em = p.match(/^\/rest\/api\/3\/issue\/(\d+)\/editmeta$/);
     if (em) {
+      if (cfg.editmetaDelayMs) await new Promise((done) => setTimeout(done, cfg.editmetaDelayMs)); // v29n: a slow edit-screen check
       const it = issues.find((i) => i.id === em[1]); log.editmeta = (log.editmeta || 0) + 1;
       // cfg.editmeta429 (opts here is the request's own options, so the job options are read from cfg): Jira is busy and answers "too many requests" to the lock check (codex attack, 2026-12-10).
       if (cfg.editmeta429) return { ok: false, status: 429, json: async () => ({}), text: async () => 'rate limit' };
@@ -2675,7 +2678,7 @@ async function runCodexSuite(modulePath) {
   e = await v7Env(modulePath, { n: 3 });
   const p36 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'x36' }, e.ctx);
   delete globalThis.__HL_PLAN_SCAN_MS;
-  check('CX36 past the planning deadline the lock scan is skipped (no edit-screen checks) and the plan still comes', !!(p36 && p36.planId) && !(e.jira.log.editmeta > 0), S({ p36: (p36 && p36.plan) || p36, editmeta: e.jira.log.editmeta }));
+  check('CX36 past the planning deadline the lock scan is skipped (no edit-screen checks) and the plan still comes', !!(p36 && p36.planId) && !(e.jira.log.editmeta > 0) && /not all checked in time/.test((p36 && p36.plan) || ''), S({ p36: (p36 && p36.plan) || p36, editmeta: e.jira.log.editmeta }));
 
   // CX37 v29l: once an item the undo could not read is readable again, the undo can be retried and puts it back.
   // CONTROL: 'unread-not-left-behind' must FAIL CX37.
@@ -2689,6 +2692,16 @@ async function runCodexSuite(modulePath) {
   const v37 = await e.h.planUndoJob({ fromPlanId: p37.planId }, e.ctx);
   const vr37 = v37.planId ? await go(e, v37) : {};
   check('CX37 once the unread item can be read again, the undo can be retried and puts it back', !!v37.planId && !e.jira.issues[1].labels.has('x37') && !e.jira.issues[0].labels.has('x37'), S({ v37: v37.plan || v37, vr37: vr37.receipt }));
+
+  // CX38 v29n: locked groups found by a check that ran past the deadline are left out WITHOUT counting them after it
+  // ("Some more items"), and the plan still comes. CONTROL: 'count-past-deadline' must FAIL CX38.
+  globalThis.__HL_PLAN_SCAN_MS = 150;
+  e = await v7Env(modulePath, { n: 12, locked: 3 });
+  e.jira.cfg.editmetaDelayMs = 300;
+  const p38 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'x38' }, e.ctx);
+  delete globalThis.__HL_PLAN_SCAN_MS;
+  delete e.jira.cfg.editmetaDelayMs;
+  check('CX38 locked groups found after the deadline are left out uncounted ("Some more items"), and the plan still comes', !!(p38 && p38.planId) && /^Some more items match/.test((p38 && p38.lockedByJiraWorkflow) || ''), S({ plan: p38 && p38.plan, locked: p38 && p38.lockedByJiraWorkflow }));
 
   // CX2 approved items that left the query are NOT counted as done
   e = await v7Env(modulePath, { n: 6 });
@@ -3351,6 +3364,8 @@ try {
     ['sprint-failure-as-sprint', [["    if (sp.ask || sp.retryLater || sp.blocked) return sp; // v29k", "    if (sp.ask) return sp; // v29k"], ["draft.ask || draft.retryLater || draft.blocked) return draft;", "draft.ask) return draft;"]], 'CX34'],
     ['scan-ignores-deadline', [["  const until = Math.min(started + LOCK_SCAN_MS, (planKeyStore.getStore() || {}).deadline || Infinity); // v29l", "  const until = started + LOCK_SCAN_MS; // v29l"]], 'CX36'],
     ['unread-not-left-behind', [["(prev.stuck || []).length + (prev.unreadable || []).length); // v29l: unread = left behind", "(prev.stuck || []).length); // v29l: unread = left behind"]], 'CX37'],
+    ['count-past-deadline', [["l.count = Date.now() > until ? null : await approxCount(", "l.count = false ? null : await approxCount("]], 'CX38'],
+    ['scan-skip-silent', [["+ (scan.unchecked ? ' (Jira\\'s edit locks", "+ (false ? ' (Jira\\'s edit locks"]], 'CX36'],
     ['plan-raw-error', [["catch (e) { const f = friendlySearchError(e); if (f) return f; throw e; } // v29 plans", "catch (e) { throw e; } // v29 plans"]], 'CX19'],
     ['departed-counted-done', [["      head = `Verified in Jira just now: ${Math.max(0,", "      const head2 = `Verified in Jira just now: ${Math.max(0,"]], 'CX2'],
     ['big-left-skipped', [["  if (finished && plan.frozenN) {", "  if (finished && plan.frozenN && plan.frozenN <= 5000) {"]], 'CX3'],

@@ -2727,6 +2727,26 @@ async function runCodexSuite(modulePath) {
   delete globalThis.__HL_PLAN_SCAN_MS;
   check('CX40 uncounted locked items are "some", never "none"; a long label never pushes the lock warning off the card', !(a40 && a40.planId) && /apart from some that Jira's workflow/.test((a40 && a40.nothingToDo) || '') && !!(b40 && b40.planId) && /not all checked in time/.test((b40 && b40.card) || ''), S({ a40, card: b40 && b40.card }));
 
+  // CX41 v29q (Codex review of 4.7.0): the locked-items caveat reaches every surface - (a) the accept card names the
+  // uncounted locked items, (b) the job page's result line counts them as left out, (c) a status read before the job
+  // runs keeps the "locks not all checked" warning. CONTROLS: 'card-drops-locked', 'jobs-drop-locked' and
+  // 'status-drops-lockcheck' must each FAIL CX41.
+  globalThis.__HL_PLAN_SCAN_MS = 150;
+  e = await v7Env(modulePath, { n: 12, locked: 3 });
+  e.jira.cfg.editmetaDelayMs = 300;
+  const p41 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'x41' }, e.ctx);
+  delete globalThis.__HL_PLAN_SCAN_MS;
+  delete e.jira.cfg.editmetaDelayMs;
+  if (p41 && p41.planId) await go(e, p41);
+  const l41 = await e.h.listJobs();
+  const j41 = ((l41 && l41.jobs) || []).find((j) => j.planId === short(p41)) || {};
+  globalThis.__HL_PLAN_SCAN_MS = 1;
+  e = await v7Env(modulePath, { n: 3 });
+  const q41 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'y41' }, e.ctx);
+  delete globalThis.__HL_PLAN_SCAN_MS;
+  const s41 = q41 && q41.planId ? await e.h.jobStatus({ planId: q41.planId }) : {};
+  check('CX41 the locked-items caveat reaches the card, the job page and a status read before the job runs', /Some more items match but are locked/.test((p41 && p41.card) || '') && /some more left out \(locked by Jira's workflow\)/.test(j41.result || '') && /not all checked when this was planned/.test((s41 && s41.lockCheck) || ''), S({ card: p41 && p41.card, result: j41.result, s41: s41 && s41.lockCheck }));
+
   // CX2 approved items that left the query are NOT counted as done
   e = await v7Env(modulePath, { n: 6 });
   const p2 = await e.h.planAddLabel({ jql: 'project = FAC AND status = "Open"', label: 'drift' }, e.ctx);
@@ -3392,7 +3412,10 @@ try {
     ['scan-skip-silent', [["      ...(scan.unchecked ? { lockCheck:", "      ...(false ? { lockCheck:"]], 'CX36'],
     ['later-blames-others', [["changed after the job (by you or someone else), so I left", "changed by someone else after the job, so I left"]], 'CX39'],
     ['zero-forgets-unknown', [["    const lockedUnknown = scan.locked.some((l) => l.count == null); // v29p", "    const lockedUnknown = false; // v29p"]], 'CX40'],
-    ['card-drops-lockcheck', [["  const W = r.lockCheck ? ", "  const W = false ? "]], 'CX40'],
+    ['card-drops-lockcheck', [[" + (r.lockCheck ? ` (${String(r.lockCheck)", " + (false ? ` (${String(r.lockCheck)"]], 'CX40'],
+    ['card-drops-locked', [["  const lm = /^(.*?) match, but Jira's workflow/.exec(", "  const lm = /^NEVER$/.exec("]], 'CX41'],
+    ['jobs-drop-locked', [["${lk ? `, ${lk} more left out", "${false ? `, ${lk} more left out"]], 'CX41'],
+    ['status-drops-lockcheck', [["...(plan.lockCheck && plan.status === 'planned' ?", "...(false ?"]], 'CX41'],
     ['plan-raw-error', [["catch (e) { const f = friendlySearchError(e); if (f) return f; throw e; } // v29 plans", "catch (e) { throw e; } // v29 plans"]], 'CX19'],
     ['departed-counted-done', [["      head = `Verified in Jira just now: ${Math.max(0,", "      const head2 = `Verified in Jira just now: ${Math.max(0,"]], 'CX2'],
     ['big-left-skipped', [["  if (finished && plan.frozenN) {", "  if (finished && plan.frozenN && plan.frozenN <= 5000) {"]], 'CX3'],

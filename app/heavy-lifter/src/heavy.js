@@ -1244,7 +1244,7 @@ async function bulkLabel(payload, mode, context, buildDraft = labelDraft) {
     const salt = randomBytes(12).toString('base64url');
     const newPlanId = person ? `${rand}.${toToken({ a: person.accountId, n: person.displayName, s: salt })}` : rand;
     if (person) draft.storedValue = { fingerprint: fingerprint(salt, person.accountId) };
-    await savePlan(newPlanId, { ...draft, lockedCount, ...(lockedUnknown ? { lockedUnknown: true } : {}), lockedGroups: scan.locked.map((l) => `${l.count == null ? 'some' : l.count} ${l.issuetype} in ${l.status} (${l.project})`), needed: count, skipKeys: [], errors: [], chunks: 0, status: 'planned', createdAt: new Date().toISOString() });
+    await savePlan(newPlanId, { ...draft, lockedCount, ...(lockedUnknown ? { lockedUnknown: true } : {}), ...(scan.unchecked ? { lockCheck: true } : {}), lockedGroups: scan.locked.map((l) => `${l.count == null ? 'some' : l.count} ${l.issuetype} in ${l.status} (${l.project})`), needed: count, skipKeys: [], errors: [], chunks: 0, status: 'planned', createdAt: new Date().toISOString() });
     console.log(`[heavy-lifter] plan=${rand} lockScan groups=${scan.groups} locked=${scan.locked.length} lockedItems=${lockedCount} unchecked=${scan.unchecked} ms=${scan.ms}`);
     const label = draft.label;
     return {
@@ -1363,6 +1363,8 @@ async function jobStatusLocked(planId, plan) {
   await savePlan(planId, plan);
   return {
     planId, status: plan.status, ...r,
+    // v29q: a job not started yet keeps the planning warning - its locks were not all checked.
+    ...(plan.lockCheck && plan.status === 'planned' ? { lockCheck: 'Jira\'s edit locks were not all checked when this was planned: any locked item will be refused and named, never forced.' } : {}),
     jiraBulkTasks: (plan.tasks || []).map((t) => ({ taskId: t.taskId, items: t.size, status: t.status, progressPercent: t.progressPercent, failed: t.failed })),
     next: running > 0 ? `Jira is still working (${running} task(s) running).`
       : r.finished ? 'Finished.' : `Jira's tasks are done and ${r.stillNeeding} still need it. Say "continue" to hand Jira the next part.`
@@ -3517,8 +3519,10 @@ async function latestComments(key, block, first) {
 const cardOf = (r) => {
   const ls = String(r.plan || '').split('\n').map((s) => s.trim()).filter(Boolean); const head = ls[0] || ''; const s = head.endsWith(':') ? `${head} ${ls.slice(1).join('; ')}` : head;
   // v29p: a lock-check warning is never cut off - the plan line gives up room for it instead.
-  const W = r.lockCheck ? ` (${String(r.lockCheck).replace(/\.$/, '')}.)` : '';
-  const room = 240 - W.length;
+  // v29q: so does the line about items Jira's workflow locks ("5 more items" / "Some more items" ... left out).
+  const lm = /^(.*?) match, but Jira's workflow/.exec(String(r.lockedByJiraWorkflow || ''));
+  const W = (lm ? ` (${lm[1]} match but are locked by Jira's workflow, so they are left out.)` : '') + (r.lockCheck ? ` (${String(r.lockCheck).replace(/\.$/, '')}.)` : '');
+  const room = Math.max(100, 240 - W.length);
   const base = (s.length > room ? `${s.slice(0, room - 3)}...` : s) + W;
   // v24c: the first before -> after lines ride on the card itself (Rovo may skip the plan message; it always shows the card).
   const lines = (Array.isArray(r.preview) ? r.preview : []).slice(0, 3).map((l) => (l.length > 110 ? `${l.slice(0, 107)}...` : l));
@@ -3564,7 +3568,9 @@ function jobWhat(p) {
 function sealedOutcome(p) {
   const refused = (p.refused || []).length + (p.skipKeys || []).length;
   const main = p.total ? `${p.done || 0} of ${p.total} done` : p.changedCount != null ? `${p.changedCount} work item(s) changed` : p.status === 'done' ? 'Done' : '';
-  return main ? `${main}${refused ? `, ${refused} refused by Jira` : ''}. (Details are sealed; the chat that ran it has them.)` : '';
+  // v29q: items left out from the start because Jira's workflow locks them are counted too ("some" when not counted).
+  const lk = p.lockedUnknown ? (p.lockedCount ? `at least ${p.lockedCount}` : 'some') : p.lockedCount;
+  return main ? `${main}${refused ? `, ${refused} refused by Jira` : ''}${lk ? `, ${lk} more left out (locked by Jira's workflow)` : ''}. (Details are sealed; the chat that ran it has them.)` : '';
 }
 export async function listJobs() {
   const rows = [];

@@ -2352,7 +2352,7 @@ async function undoReceipt(plan) {
     : ['worklog', 'link', 'watch'].includes(plan.sourceKind)
     ? `Undone: ${plan.done || 0} of ${plan.total} ${{ worklog: 'work logs from that job are removed', link: 'links from that job are removed', watch: 'watch changes from that job are reversed' }[plan.sourceKind]} (re-checked on each item).`
     : `Undone: ${plan.done || 0} of ${plan.total} ${plan.total === 1 ? 'item is' : 'items are'} back to what ${plan.total === 1 ? 'it was' : 'they were'} before the job (Jira's own history gave each before-value; I re-read every item after).`;
-  if (later.length) line += ` ${later.length} ${later.length === 1 ? 'was' : 'were'} changed by someone else after the job, so I left ${later.length === 1 ? 'it' : 'them'} as ${later.length === 1 ? 'it is' : 'they are'} (${later.slice(0, 5).join(', ')}${later.length > 5 ? ', ...' : ''}).`;
+  if (later.length) line += ` ${later.length} ${later.length === 1 ? 'was' : 'were'} changed after the job (by you or someone else), so I left ${later.length === 1 ? 'it' : 'them'} as ${later.length === 1 ? 'it is' : 'they are'} (${later.slice(0, 5).join(', ')}${later.length > 5 ? ', ...' : ''}).`;
   const apps = Object.entries(plan.laterApps || {});
   if (apps.length) line += ` ${apps.map(([k]) => k).slice(0, 5).join(', ')} ${apps.length === 1 ? 'was' : 'were'} changed back by ${[...new Set(apps.map(([, n]) => n))].join(', ')} - a Jira automation rule, which will reset them again until that rule is changed.`;
   if (notOurs) line += ` ${notOurs} were not changed by that job (nothing to undo).`;

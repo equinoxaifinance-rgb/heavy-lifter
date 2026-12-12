@@ -2703,6 +2703,16 @@ async function runCodexSuite(modulePath) {
   delete e.jira.cfg.editmetaDelayMs;
   check('CX38 locked groups found after the deadline are left out uncounted ("Some more items"), and the plan still comes', !!(p38 && p38.planId) && /^Some more items match/.test((p38 && p38.lockedByJiraWorkflow) || ''), S({ plan: p38 && p38.plan, locked: p38 && p38.lockedByJiraWorkflow }));
 
+  // CX39 v29o (cold judge walk on production): the user's OWN hand edit after the job is never called "someone else".
+  // CONTROL: known-bad = 'later-blames-others' must FAIL CX39.
+  e = await v7Env(modulePath, { n: 3 });
+  const p39 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'x39' }, e.ctx);
+  await go(e, p39);
+  await e.jira.request('/rest/api/3/issue/FAC-2', { method: 'PUT', body: JSON.stringify({ update: { labels: [{ add: 'keep-me' }] } }) }, 'user');
+  const u39 = await e.h.planUndoJob({ fromPlanId: p39.planId }, e.ctx);
+  const ur39 = u39.planId ? await go(e, u39) : {};
+  check('CX39 your own later hand edit is named as changed after the job - never "someone else"', ur39.changedLater === 1 && /changed after the job/.test(ur39.receipt || '') && !/someone else after/.test(ur39.receipt || '') && /FAC-2/.test(ur39.receipt || ''), S({ ur39: ur39.receipt }));
+
   // CX2 approved items that left the query are NOT counted as done
   e = await v7Env(modulePath, { n: 6 });
   const p2 = await e.h.planAddLabel({ jql: 'project = FAC AND status = "Open"', label: 'drift' }, e.ctx);
@@ -3366,6 +3376,7 @@ try {
     ['unread-not-left-behind', [["(prev.stuck || []).length + (prev.unreadable || []).length); // v29l: unread = left behind", "(prev.stuck || []).length); // v29l: unread = left behind"]], 'CX37'],
     ['count-past-deadline', [["l.count = Date.now() > until ? null : await approxCount(", "l.count = false ? null : await approxCount("]], 'CX38'],
     ['scan-skip-silent', [["+ (scan.unchecked ? ' (Jira\\'s edit locks", "+ (false ? ' (Jira\\'s edit locks"]], 'CX36'],
+    ['later-blames-others', [["changed after the job (by you or someone else), so I left", "changed by someone else after the job, so I left"]], 'CX39'],
     ['plan-raw-error', [["catch (e) { const f = friendlySearchError(e); if (f) return f; throw e; } // v29 plans", "catch (e) { throw e; } // v29 plans"]], 'CX19'],
     ['departed-counted-done', [["      head = `Verified in Jira just now: ${Math.max(0,", "      const head2 = `Verified in Jira just now: ${Math.max(0,"]], 'CX2'],
     ['big-left-skipped', [["  if (finished && plan.frozenN) {", "  if (finished && plan.frozenN && plan.frozenN <= 5000) {"]], 'CX3'],

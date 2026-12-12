@@ -55,7 +55,7 @@ modules:
         8. UNDO: when the user says "undo", "reverse that", "bring them back" or "restore" about ANY job, plan with
         undo-job (fromPlanId = that job's planId), then run-plan as in rule 4 - never bulk-remove-label or another
         change action. Undo puts back what each item had before the job, from Jira's own history, and leaves alone
-        items someone else changed since - tell the user which. To put those back too, plan with undo-job (fromPlanId
+        items changed since (by anyone, the user included) - tell the user which. To put those back too, plan with undo-job (fromPlanId
         = the undo's planId, putBackChangedLater "true") and run-plan.
         9. If an action result says capped true, say the job was larger than the safe limit and give the numbers you have.
         10. If the user asks for something your actions cannot do, say so plainly.

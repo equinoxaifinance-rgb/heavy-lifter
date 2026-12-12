@@ -97,11 +97,13 @@ function makeJira(opts = {}) {
   const pending = [];
   const view = (issue) => (opts.lag ? issue.indexed : issue.labels);
   const groupHit = (txt, issue) => {
-    const proj = (txt.match(/project = "([^"]+)"/) || [])[1], ty = (txt.match(/issuetype = "([^"]+)"/) || [])[1], st = (txt.match(/status = "([^"]+)"/) || [])[1];
-    return (!proj || proj === 'FAC') && (!ty || ty === issue.type) && (!st || st === issue.status);
+    const projs = [...txt.matchAll(/project = "([^"]+)"/g)].map((m) => m[1].toUpperCase()), ty = (txt.match(/issuetype = "([^"]+)"/) || [])[1], st = (txt.match(/status = "([^"]+)"/) || [])[1];
+    return (!projs.length || projs.includes(String(issue.project || 'FAC').toUpperCase())) && (!ty || ty === issue.type) && (!st || st === issue.status);
   };
   function matches(jql, issue) {
     if (issue.gone || issue.archived) return false;
+    { const pjs = [...jql.matchAll(/(?:^|\(|AND |OR )project\s*=\s*"?([A-Za-z][A-Za-z0-9_]*)"?/gi)].map((m) => m[1].toUpperCase()); if (pjs.length && !pjs.includes(String(issue.project || 'FAC').toUpperCase())) return false; } // v29j: project clauses filter (either OR order, any case), like live Jira
+    { const pe = jql.match(/(?:^|\(|AND )priority\s*=\s*"?([A-Za-z]+)"?/i); if (pe && String(issue.priority || '').toLowerCase() !== pe[1].toLowerCase()) return false; } // v29l: a priority clause filters, like live Jira
     if (issue.hiddenUntil && issue.hiddenUntil > log.searches) return false; // just created: search has not caught up
     if (/statusCategory != Done/.test(jql) && CAT[String(issue.status).toLowerCase()] === 'done') return false;
     { const fv = jql.match(/fixVersion = (\d+)/); if (fv) { const v = (log.versions || []).find((x) => x.id === fv[1]); if (!v || !(issue.fixVersions || []).includes(v.name)) return false; } }
@@ -151,10 +153,11 @@ function makeJira(opts = {}) {
       // "ORDER BY key ASC" gives ascending. That lets tests prove bulk (top) and chunks (bottom) never overlap.
       const asc = / ORDER BY (key|created) ASC$/.test(q.jql);
       const st = (q.jql.match(/status (?:!=|=) "([^"]+)"/) || [])[1];
-      const spn = q.jql.match(/sprint = "([^"]+)"/); if (spn && !SPRINTS.some((s) => s.name === spn[1])) return { ok: false, status: 400, json: async () => ({}), text: async () => 'no such sprint' };
-      const cn = (q.jql.match(/component (?:!=|=) "([^"]+)"/) || [])[1]; if (cn && !(cfg.componentNames || ['Web', 'Intranet']).includes(cn)) return { ok: false, status: 400, json: async () => ({}), text: async () => 'no such component' };
-      const vn = (q.jql.match(/fixVersion (?:!=|=) "([^"]+)"/) || [])[1]; if (vn && !(cfg.versionNames || ['1.0', '2.0']).includes(vn)) return { ok: false, status: 400, json: async () => ({}), text: async () => 'no such version' };
-      if (st && !['open', 'closed', 'done', 'in progress', 'reopened'].includes(st.toLowerCase())) return { ok: false, status: 400, json: async () => ({}), text: async () => "The value '" + st + "' does not exist for the field 'status'." };
+      const spn = q.jql.match(/sprint = "([^"]+)"/);
+      const cn = (q.jql.match(/component (?:!=|=) "([^"]+)"/) || [])[1];
+      const vn = (q.jql.match(/fixVersion (?:!=|=) "([^"]+)"/) || [])[1];
+      // v29h: like live Jira (measured 2026-12-12) an unknown status / sprint / component / version is NOT an error here -
+      // it simply matches nothing (matches() below); only the strict JQL check (jql/parse) names it.
       const all = issues.filter((i) => matches(q.jql.replace(/ ORDER BY .*$/, ''), i));
       if (!asc) all.reverse();
       const start = Number(q.nextPageToken || 0), max = Number(q.maxResults || 50);
@@ -162,6 +165,27 @@ function makeJira(opts = {}) {
       const idsOnly = JSON.stringify(q.fields || []) === '["id"]';
       const page = all.slice(start, start + max).map((i) => (idsOnly ? { id: i.id } : { id: i.id, key: i.key, fields: { summary: i.summary || 's', ...((q.fields || []).includes('issuetype') ? { issuetype: { name: i.type, id: TYPEID[i.type] || '10001', subtask: i.type === 'Sub-task' } } : {}), ...((q.fields || []).includes('project') ? { project: { key: i.project || 'FAC' } } : {}), ...((q.fields || []).includes('status') ? { status: { name: i.status, statusCategory: { key: CAT[String(i.status).toLowerCase()] || 'indeterminate' } } } : {}), ...((q.fields || []).includes('description') ? { description: i.description || null } : {}), ...((q.fields || []).includes('updated') ? { updated: i.updated || new Date().toISOString() } : {}), ...((q.fields || []).includes('priority') && i.priority ? { priority: { name: i.priority } } : {}), ...((q.fields || []).includes('labels') ? { labels: [...i.labels] } : {}), ...((q.fields || []).includes('attachment') ? { attachment: (i.attachments || []).map((x) => ({ id: x.id, filename: x.filename, size: x.size })) } : {}), ...((q.fields || []).includes('duedate') ? { duedate: i.duedate || null } : {}), ...((q.fields || []).includes('created') ? { created: i.created || new Date().toISOString() } : {}), ...(i.assignee ? { assignee: i.assignee } : {}), ...((q.fields || []).includes(SF) ? { [SF]: (i.sprints || []).map((id) => SPRINTS.find((s) => s.id === id)) } : {}) }, ...((q.properties || []).length ? { properties: i.props || {} } : {}) }));
       return ok({ issues: page, ...(start + max < all.length ? { nextPageToken: String(start + max) } : {}) });
+    }
+    // Like live Jira (measured 2026-12-12): search answers 200 + no items for an unknown value; only the strict JQL check
+    // (jql/parse?validation=strict) names it, in Jira's own words. cfg.parseDown makes the check itself fail.
+    if (p.startsWith('/rest/api/3/jql/parse')) {
+      log.parses = [...(log.parses || []), ...((JSON.parse(opts.body).queries) || [])];
+      if (cfg.parseDown) return { ok: false, status: cfg.parseDown, json: async () => ({}), text: async () => 'unavailable' };
+      const qs = JSON.parse(opts.body).queries || [];
+      const known = new Set(['FAC', ...issues.map((i) => i.project).filter(Boolean)].map((x) => String(x).toUpperCase()));
+      const PRI = ['highest', 'critical', 'high', 'medium', 'low', 'lowest'];
+      return ok({ queries: qs.map((jq) => {
+        const errs = [];
+        if (/=\s*=/.test(jq)) errs.push('Error in the JQL Query');
+        const st2m = jq.match(/\bstatus\s*(?:!=|=)\s*(?:"([^"]+)"|([A-Za-z]+))/i); const st2 = st2m && (st2m[1] || st2m[2]); if (st2 && !['open', 'closed', 'done', 'in progress', 'reopened'].includes(st2.toLowerCase())) errs.push(`The value '${st2}' does not exist for the field 'status'.`);
+        const sp2 = (jq.match(/sprint = "([^"]+)"/) || [])[1]; if (sp2 && !SPRINTS.some((s) => s.name === sp2 && !s.deleted)) errs.push(`Sprint with name '${sp2}' does not exist or you do not have permission to view it.`);
+        const cn2 = (jq.match(/component (?:!=|=) "([^"]+)"/) || [])[1]; if (cn2 && !(cfg.componentNames || ['Web', 'Intranet']).includes(cn2)) errs.push(`The value '${cn2}' does not exist for the field 'component'.`);
+        const vn2 = (jq.match(/fixVersion (?:!=|=) "([^"]+)"/) || [])[1]; if (vn2 && !(cfg.versionNames || ['1.0', '2.0']).includes(vn2)) errs.push(`The value '${vn2}' does not exist for the field 'fixVersion'.`);
+        const pr2m = jq.match(/\bpriority\s*(?:!=|=)\s*(?:"([^"]+)"|([A-Za-z]+))/i); const pr2 = pr2m && (pr2m[1] || pr2m[2]); if (pr2 && !PRI.includes(pr2.toLowerCase())) errs.push(`The value '${pr2}' does not exist for the field 'priority'.`);
+        const ty2m = jq.match(/\bissuetype\s*(?:!=|=)\s*(?:"([^"]+)"|([A-Za-z-]+))/i); const ty2 = ty2m && (ty2m[1] || ty2m[2]); if (ty2 && !Object.keys(TYPEID).map((x) => x.toLowerCase()).includes(ty2.toLowerCase())) errs.push(`The value '${ty2}' does not exist for the field 'issuetype'.`);
+        for (const m of jq.matchAll(/\bproject\s*=\s*"?([A-Za-z][A-Za-z0-9_]*)"?/gi)) if (!known.has(m[1].toUpperCase())) errs.push(`The value '${m[1]}' does not exist for the field 'project'.`);
+        return errs.length ? { query: jq, errors: errs } : { query: jq, structure: {} };
+      }) });
     }
     // Endpoints the locked-group scan uses.
     if (p === '/rest/api/3/search/approximate-count') return ok({ count: issues.filter((i) => matches(JSON.parse(opts.body).jql, i)).length });
@@ -733,7 +757,8 @@ async function runBulkSuite(modulePath) {
   const k2Labeled = s.jira.issues.filter((i) => i.labels.has('x')).length;
   check('K2 small job with 5 locked: never even tries to edit a locked item; 242 labeled (250 - 5 locked - 3 refused); finished',
     (s.jira.log.lockedPuts || 0) === 0 && k2Labeled === 242 && s.apply.finished === true, `lockedPuts=${s.jira.log.lockedPuts || 0} labeled=${k2Labeled} finished=${s.apply.finished}`);
-  check('K3 receipt tells the user about the locked items', /locked by Jira's workflow/.test(s.apply.receipt || ''), s.apply.receipt);
+  // CONTROL: known-good = the real receipt names the 5 left-out items; known-bad = 'lock-line-dropped' (bulk controls) must FAIL K3.
+  check('K3 receipt tells the user about the locked items', /5 matching items cannot be edited in their current workflow status/.test(s.apply.receipt || ''), s.apply.receipt);
 
   // D1/D2: Jira's tasks AND our own edits in the same call (the live finding: Jira's submit limit left 3,000 items idle).
   // CONTROL: known-good = 4500 items -> 4 tasks of 1000 from the top + our chunks take the other 500 from the bottom,
@@ -1039,13 +1064,14 @@ async function runArchiveSuite(modulePath) {
   const rr2 = await e.h.bulkRestore({ planId: rp2.planId, dryRun: 'false' }, e.ctx);
   check('A2b unarchive silently skipped 1: receipt says 26 back, not finished', rr2.restored === 26 && rr2.finished === false, S(rr2));
 
-  // A3 a site that cannot archive (403): nothing removed, honest receipt that offers the permanent route, not finished.
+  // A3 a site that cannot archive (403): nothing removed, honest receipt that says why, stops for good (v29: it no longer
+  // suggests a permanent delete). CONTROL: known-bad = 'unsupported-site-silent' (archive controls) must FAIL A3.
   e = await v7Env(modulePath, { n: 30, noArchive: true });
   plan = await e.h.bulkDelete({ jql: 'project = FAC' }, e.ctx);
   r = await e.h.bulkDelete({ planId: plan.planId, dryRun: 'false' }, e.ctx);
   const touched = e.jira.issues.filter((i) => i.archived || i.gone).length;
-  check('A3 no archiving on this site: 0 removed, receipt says why and offers permanent delete, not finished',
-    touched === 0 && /cannot archive/.test(r.receipt || '') && /permanently/.test(r.receipt || '') && r.finished === false, `touched=${touched} r=${S(r)}`);
+  check('A3 no archiving on this site: 0 removed, receipt says why, stopped for good, no permanent-delete offer, not finished',
+    touched === 0 && /cannot archive/.test(r.receipt || '') && /nothing more will be tried/.test(r.receipt || '') && !/permanent/i.test(r.receipt || '') && r.stopped === true && r.finished === false, `touched=${touched} r=${S(r)}`);
 
   // A4 a sub-task is refused and named (Jira archives sub-tasks with their parent).
   e = await v7Env(modulePath, { n: 10, subtaskKeys: new Set(['FAC-7']) });
@@ -1262,7 +1288,7 @@ async function runBreak2Suite(modulePath) {
 }
 
 
-// ---------- X: every "could not" becomes a next step (owner request, 2026-12-11) ----------
+// ---------- X: every "could not" becomes a next step (2026-12-11) ----------
 const WF = { Open: [{ id: '11', name: 'Start', to: { name: 'In Progress' }, fields: {} }], 'In Progress': [{ id: '31', name: 'Pause', to: { name: 'Reopened' }, fields: {} }], Reopened: [{ id: '21', name: 'Reopen', to: { name: 'Open' }, fields: {} }] };
 async function runNextStepSuite(modulePath) {
   const results = [];
@@ -2487,7 +2513,182 @@ async function runCodexSuite(modulePath) {
   const p1 = await e.h.planAddLabel({ jql: 'project = FAC AND status = "Open"', label: 'empty-freeze' }, e.ctx);
   e.jira.issues[0].status = 'Open';
   const r1 = p1.planId ? await go(e, p1) : {};
-  check('CX1 a 0-item plan is frozen too: an item that matches later is not changed', !!p1.planId && !e.jira.issues[0].labels.has('empty-freeze'), S({ p1: p1.plan, r1 }));
+  check('CX1 a 0-item job gets no plan and no card, says nothing changed, and an item that matches later is not changed', !p1.planId && /Nothing was planned and nothing changed/.test(p1.nothingToDo || '') && !!p1.next && !e.jira.issues[0].labels.has('empty-freeze'), S({ p1, r1 }));
+
+  // CX18/CX19 v29: a search Jira rejects comes back as a plain question with Jira's reason (read action and plan), never a raw error
+  e = await v7Env(modulePath, { n: 2 });
+  let c18, p18;
+  const real18 = e.jira.request.bind(e.jira);
+  e.jira.request = async (p, o, m) => (p.startsWith('/rest/api/3/search/jql') ? { ok: false, status: 500, json: async () => ({}), text: async () => 'boom' } : real18(p, o, m));
+  try { c18 = await e.h.countWorkItems({ jql: 'project = FAC' }, e.ctx); } catch (x) { c18 = { threw: String(x && x.message) }; }
+  try { p18 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'x18' }, e.ctx); } catch (x) { p18 = { threw: String(x && x.message) }; }
+  e.jira.request = real18;
+  check('CX18 a search Jira fails (500) in a read action is a plain "try again", never a raw error', !!(c18 && c18.retryLater) && /Nothing was changed/.test(c18.retryLater), S(c18));
+  check('CX19 a search Jira fails (500) while planning is a plain "try again", with no plan', !!(p18 && p18.retryLater) && !p18.planId, S(p18));
+
+  // CX20 v29: a site that cannot archive stops the job for good - the answer says stopped, a status check keeps it stopped,
+  // and continue tries nothing more. CONTROL: known-bad = 'status-unstops' below must FAIL CX20.
+  e = await v7Env(modulePath, { n: 3 });
+  const real20 = e.jira.request.bind(e.jira); let archiveCalls = 0;
+  e.jira.request = async (p, o, m) => { if (/\/issue\/archive/.test(p)) { archiveCalls++; return { ok: false, status: 403, json: async () => ({}), text: async () => 'forbidden' }; } return real20(p, o, m); };
+  const p20 = await e.h.planDelete({ jql: 'project = FAC' }, e.ctx);
+  const r20 = p20.planId ? await e.h.runPlan({ planId: p20.planId, whatWillHappen: p20.card }, e.ctx) : {};
+  const s20 = p20.planId ? await e.h.jobStatus({ planId: p20.planId }, e.ctx) : {};
+  const calls20 = archiveCalls;
+  const c20 = p20.planId ? await e.h.continuePlan({ planId: p20.planId }, e.ctx) : {};
+  check('CX20 a refused archive is stopped for good: answer, status and continue all say stopped, and nothing more is tried', !!p20.planId && r20.stopped === true && !/permanent/i.test(r20.receipt || '') && s20.status === 'stopped' && s20.stopped === true && c20.stopped === true && archiveCalls === calls20, S({ r20, s20: { status: s20.status, stopped: s20.stopped }, c20, archiveCalls, calls20 }));
+
+  // CX21 v29d: an export writes exactly the approved items - one that starts matching later is not in the file.
+  // CONTROL: known-bad = 'export-live-query' below must FAIL CX21.
+  e = await v7Env(modulePath, { n: 3 });
+  e.jira.issues[2].status = 'Done';
+  const p21 = await e.h.planExport({ jql: 'project = FAC AND status = "Open"', attachTo: 'FAC-1' }, e.ctx);
+  e.jira.issues[2].status = 'Open';
+  const r21 = p21.planId ? await go(e, p21) : {};
+  const f21 = (e.jira.issues[0].attachments || []).filter((x) => /^heavy-lifter-export-/.test(x.filename));
+  const rows21 = f21.length ? f21[0].content.toString('utf8').split('\r\n').filter(Boolean).length - 1 : -1;
+  check('CX21 an export writes exactly the approved items: an item that starts matching later is not in the file', /Export 2 work items/.test(p21.card || '') && rows21 === 2 && r21.finished === true, S({ card: p21.card, rows21, r21: r21.receipt }));
+
+  // CX22 v29d: a create where every line already exists gets no plan and no card. CONTROL: 'create-zero-card' must FAIL CX22.
+  e = await v7Env(modulePath, { n: 3 });
+  e.jira.issues[0].summary = 'Fix login'; e.jira.issues[1].summary = 'Order chairs';
+  const p22 = await e.h.planCreate({ project: 'FAC', items: 'Fix login\nOrder chairs' }, e.ctx);
+  check('CX22 a create where every line already exists gets no plan and no card', !p22.planId && /already exist/.test(p22.nothingToDo || ''), S(p22));
+
+  // CX23 v29d: a team word whose check search is refused (403) says so - it is not asked to reword a valid meaning.
+  // CONTROL: known-good = TW5 still asks to reword a meaning Jira cannot read; known-bad = 'word-403-as-meaning' must FAIL CX23.
+  e = await v7Env(modulePath, { n: 2 });
+  const real23 = e.jira.request.bind(e.jira);
+  e.jira.request = async (p, o, m) => (p.startsWith('/rest/api/3/search/jql') ? { ok: false, status: 403, json: async () => ({}), text: async () => '{"errorMessages":["no"]}' } : real23(p, o, m));
+  let p23; try { p23 = await e.h.planTeamWord({ phrase: 'urgent', meaning: 'priority = High' }, e.ctx); } catch (x) { p23 = { threw: String(x && x.message) }; }
+  check('CX23 a refused team-word check says no permission, not "does not understand that meaning"', !!(p23 && p23.blocked) && !/does not understand/.test(S(p23)) && !p23.planId, S(p23));
+
+  // CX24 v29d: an archive Jira stops part-way keeps its count, shows on the jobs page as stopped part-way (undo offered),
+  // and undo brings back every item it did archive. CONTROL: 'partway-hidden' and 'partway-no-undo' must FAIL CX24.
+  e = await v7Env(modulePath, { n: 260 });
+  const real24 = e.jira.request.bind(e.jira); let arch24 = 0;
+  e.jira.request = async (p, o, m) => { if (p === '/rest/api/3/issue/archive') { arch24++; if (arch24 > 1) return { ok: false, status: 403, json: async () => ({}), text: async () => 'forbidden' }; } return real24(p, o, m); };
+  const p24 = await e.h.planDelete({ jql: 'project = FAC' }, e.ctx);
+  const r24 = p24.planId ? await go(e, p24) : {};
+  const l24 = await e.h.listJobs();
+  const j24 = ((l24 && l24.jobs) || []).find((j) => j.planId === short(p24)) || {};
+  e.jira.request = real24;
+  const u24 = p24.planId ? await e.h.planUndoJob({ fromPlanId: p24.planId }, e.ctx) : {};
+  const ru24 = u24.planId ? await go(e, u24) : {};
+  const still24 = e.jira.issues.filter((i) => i.archived).length;
+  check('CX24 an archive stopped part-way: receipt keeps "247 of 260" (3 refused, named) and says stopped, the page offers undo, undo brings all 247 back', r24.stopped === true && /Stopped part-way/.test(r24.receipt || '') && /247 of 260/.test(r24.receipt || '') && /Jira refused 3/.test(r24.receipt || '') && j24.status === 'Stopped part-way' && !!u24.planId && still24 === 0, S({ r24: r24.receipt, j24: j24.status, u24: u24.plan || u24, ru24: ru24.receipt, still24 }));
+
+  // CX25 v29d: an undo that left an item alone (changed since) marks the job partly undone, not undone, and keeps it undoable.
+  // CONTROL: known-good = JB3 still shows a fully undone job as Undone; known-bad = 'partly-as-undone' must FAIL CX25.
+  e = await v7Env(modulePath, { n: 3 });
+  const p25 = await e.h.planEditField({ jql: 'project = FAC', field: 'priority', value: 'Low' }, e.ctx);
+  await go(e, p25);
+  e.jira.cfg.actor = 'someone-else';
+  await e.jira.request('/rest/api/3/issue/FAC-2', { method: 'PUT', body: JSON.stringify({ fields: { priority: { id: '2' } } }) });
+  e.jira.cfg.actor = undefined;
+  const u25 = await e.h.planUndoJob({ fromPlanId: p25.planId }, e.ctx);
+  const ur25 = await go(e, u25);
+  const l25 = await e.h.listJobs();
+  const j25 = ((l25 && l25.jobs) || []).find((j) => j.planId === short(p25)) || {};
+  check('CX25 an undo that left an item alone marks the job partly undone, not undone', ur25.changedLater === 1 && j25.partlyUndone === true && j25.undone === false && j25.status === 'Finished', S({ ur25: ur25.receipt, j25 }));
+
+  // CX26 v29h (live finding 2026-12-12): Jira answers 200 + nothing for a project that does not exist. Every query is
+  // checked first: an unknown project is named - alone, or hidden in an OR - and a real project still gets its number.
+  // CONTROL: known-good = g26 (FAC) counted, no note; known-bad = 'query-unchecked' must FAIL CX26.
+  e = await v7Env(modulePath, { n: 4 });
+  const c26 = await e.h.countWorkItems({ jql: 'project = ZZQX AND statusCategory != Done' }, e.ctx);
+  const o26 = await e.h.countWorkItems({ jql: 'project = FAC OR project = ZZQX' }, e.ctx);
+  const g26 = await e.h.countWorkItems({ jql: 'project = FAC' }, e.ctx);
+  const z26 = await e.h.planAddLabel({ jql: 'project = ZZQX', label: 'x26' }, e.ctx);
+  check('CX26 an unknown project is named, never counted (alone or inside an OR, count and plan); a real project still gets its number', /The value 'ZZQX' does not exist for the field 'project'/.test((c26 && c26.ask) || '') && c26.exactCount === undefined && /ZZQX/.test((o26 && o26.ask) || '') && o26.exactCount === undefined && g26.exactCount === 4 && !g26.queryCheck && /ZZQX/.test((z26 && z26.ask) || '') && !z26.planId, S({ c26, o26, g26: g26.exactCount, z26 }));
+
+  // CX27 v29h: a move to a status that does not exist is asked about. CONTROL: 'status-unchecked' must FAIL CX27.
+  const s27 = await e.h.planMoveStatus({ jql: 'project = FAC', status: 'Nopez' }, e.ctx);
+  check('CX27 a move to an unknown status is asked about, with no plan', /does not know a status called "Nopez"/.test((s27 && s27.ask) || '') && !s27.planId, S(s27));
+
+  // CX28 v29h: an unknown sprint name or number is asked about - never "exists but has no work items", never trusted.
+  // CONTROL: 'sprint-unchecked' and 'sprint-number-trusted' must FAIL CX28.
+  const s28 = await e.h.planEditField({ jql: 'project = FAC', field: 'sprint', value: 'Nopez' }, e.ctx);
+  const n28 = await e.h.planEditField({ jql: 'project = FAC', field: 'sprint', value: '999999' }, e.ctx);
+  check('CX28 an unknown sprint name or number is asked about, never "exists but has no work items"', /no sprint called "Nopez" that you can see/.test((s28 && s28.ask) || '') && !/exists but/.test(S(s28)) && !s28.planId && /no sprint number 999999/.test((n28 && n28.ask) || '') && !n28.planId, S({ s28, n28 }));
+
+  // CX29 v29h: when Jira's query check itself is down, the count still comes but SAYS it was not checked, and a name
+  // check asks to retry - an outage is never read as "fine". CONTROL: 'outage-as-ok' must FAIL CX29.
+  e.jira.cfg.parseDown = 503;
+  const c29 = await e.h.countWorkItems({ jql: 'project = FAC' }, e.ctx);
+  const s29 = await e.h.planMoveStatus({ jql: 'project = FAC', status: 'Nopez' }, e.ctx);
+  delete e.jira.cfg.parseDown;
+  check('CX29 the query check being down is said, never read as fine (count says unchecked; a name check asks to retry)', c29.exactCount === 4 && /could not check this query/.test(c29.queryCheck || '') && /have not planned the change/.test((s29 && s29.retryLater) || '') && !s29.planId, S({ c29, s29 }));
+
+  // CX30 v29h: the whole query is checked - a phrase with "order by" inside quotes is not cut.
+  // CONTROL: 'parse-strips-order' must FAIL CX30.
+  e.jira.log.parses = [];
+  const c30 = await e.h.countWorkItems({ jql: 'project = FAC AND summary ~ "purchase order by vendor"' }, e.ctx);
+  check('CX30 the query is checked whole: a quoted phrase containing "order by" is not cut', (e.jira.log.parses || []).some((x) => x.includes('purchase order by vendor"')) && !(c30 && c30.ask), S({ parses: e.jira.log.parses, c30 }));
+
+  // CX31 v29h: a copy source and a team word's meaning are checked too. CONTROL: 'query-keys-jql-only' must FAIL CX31.
+  const k31 = await e.h.planCreate({ project: 'FAC', copyFrom: 'status = "Nopez"' }, e.ctx);
+  const w31 = await e.h.planTeamWord({ phrase: 'ghosts', meaning: 'status = "Nopez"' }, e.ctx);
+  check('CX31 a copy source and a team word meaning naming an unknown status are asked about, with no plan', /Nopez/.test((k31 && k31.ask) || '') && !k31.planId && /does not understand that meaning/.test((w31 && w31.ask) || '') && /Nopez/.test((w31 && w31.ask) || '') && !w31.planId, S({ k31, w31 }));
+
+  // CX32 v29j: two exports in one minute get their own files, and an approved item that left the search is left out
+  // and counted. CONTROL: 'export-shared-name' and 'export-departed-included' must FAIL CX32.
+  e = await v7Env(modulePath, { n: 3 });
+  const p32 = await e.h.planExport({ jql: 'project = FAC AND status = "Open"', attachTo: 'FAC-1' }, e.ctx);
+  const q32 = await e.h.planExport({ jql: 'project = FAC', attachTo: 'FAC-1' }, e.ctx);
+  e.jira.issues[1].status = 'Done';
+  const r32 = p32.planId ? await go(e, p32) : {};
+  const s32 = q32.planId ? await go(e, q32) : {};
+  const files32 = (e.jira.issues[0].attachments || []).filter((x) => /^heavy-lifter-export-/.test(x.filename));
+  const rows32 = files32.map((f) => f.content.toString('utf8').split('\r\n').filter(Boolean).length - 1).sort();
+  check('CX32 two exports in one minute get their own files; an approved item that left the search is left out and counted', files32.length === 2 && new Set(files32.map((f) => f.filename)).size === 2 && rows32.join(',') === '2,3' && /1 of the approved items are not in the file/.test(r32.receipt || '') && s32.finished === true, S({ names: files32.map((f) => f.filename), rows32, r32: r32.receipt }));
+
+  // CX33 v29j: a quoted phrase containing "order by" survives into the actions (no false "unbalanced").
+  // CONTROL: 'order-by-naive' must FAIL CX33.
+  const p33 = await e.h.planAddLabel({ jql: 'project = FAC AND summary ~ "purchase order by vendor"', label: 'x33' }, e.ctx);
+  const b33 = await e.h.backlogCleanup({ jql: 'project = FAC AND summary ~ "purchase order by vendor"' }, e.ctx);
+  check('CX33 a quoted phrase containing "order by" survives into the actions (no false "unbalanced")', !!(p33 && p33.planId) && !/unbalanced/.test(S(p33)) && !/unbalanced/.test(S(b33)), S({ p33: (p33 && p33.plan) || p33, b33 }));
+
+  // CX34 v29j: a sprint search Jira fails is "try again" - never "no sprint called". CONTROL: 'sprint-outage-absent' must FAIL CX34.
+  e = await v7Env(modulePath, { n: 3 });
+  const real34 = e.jira.request.bind(e.jira);
+  e.jira.request = async (p, o, m) => (p.startsWith('/rest/api/3/search/jql') && /sprint = "Sprint 2"/.test((JSON.parse((o && o.body) || '{}') || {}).jql || '') ? { ok: false, status: 503, json: async () => ({}), text: async () => 'busy' } : real34(p, o, m));
+  const s34 = await e.h.planEditField({ jql: 'project = FAC', field: 'sprint', value: 'Sprint 2' }, e.ctx);
+  e.jira.request = real34;
+  check('CX34 a sprint search Jira fails is "try again", never "no sprint called"', !!(s34 && s34.retryLater) && !/No sprint called/.test(S(s34)) && !s34.planId, S(s34));
+
+  // CX35 v29j: an item the undo could not read is named as unread - never "not changed by that job" - and the job is
+  // partly undone, not undone. CONTROL: 'unread-as-not-ours' must FAIL CX35.
+  e = await v7Env(modulePath, { n: 3 });
+  const p35 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'x35' }, e.ctx);
+  await go(e, p35);
+  e.jira.issues[1].archived = true;
+  const u35 = await e.h.planUndoJob({ fromPlanId: p35.planId }, e.ctx);
+  const ur35 = u35.planId ? await go(e, u35) : {};
+  const l35 = await e.h.listJobs();
+  const j35 = ((l35 && l35.jobs) || []).find((j) => j.planId === short(p35)) || {};
+  check('CX35 an item the undo could not read is named as unread, never "not changed by that job"; the job is partly undone', /1 could not be read/.test(ur35.receipt || '') && !/not changed by that job/.test(ur35.receipt || '') && j35.partlyUndone === true && j35.undone === false, S({ ur35: ur35.receipt, j35 }));
+
+  // CX36 v29l: the optional lock scan stops at the planning deadline - planning still answers with a plan (items stay
+  // safe: each is checked one by one when the job runs). CONTROL: 'scan-ignores-deadline' must FAIL CX36.
+  globalThis.__HL_PLAN_SCAN_MS = 1;
+  e = await v7Env(modulePath, { n: 3 });
+  const p36 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'x36' }, e.ctx);
+  delete globalThis.__HL_PLAN_SCAN_MS;
+  check('CX36 past the planning deadline the lock scan is skipped (no edit-screen checks) and the plan still comes', !!(p36 && p36.planId) && !(e.jira.log.editmeta > 0), S({ p36: (p36 && p36.plan) || p36, editmeta: e.jira.log.editmeta }));
+
+  // CX37 v29l: once an item the undo could not read is readable again, the undo can be retried and puts it back.
+  // CONTROL: 'unread-not-left-behind' must FAIL CX37.
+  e = await v7Env(modulePath, { n: 3 });
+  const p37 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'x37' }, e.ctx);
+  await go(e, p37);
+  e.jira.issues[1].archived = true;
+  const u37 = await e.h.planUndoJob({ fromPlanId: p37.planId }, e.ctx);
+  if (u37.planId) await go(e, u37);
+  e.jira.issues[1].archived = false;
+  const v37 = await e.h.planUndoJob({ fromPlanId: p37.planId }, e.ctx);
+  const vr37 = v37.planId ? await go(e, v37) : {};
+  check('CX37 once the unread item can be read again, the undo can be retried and puts it back', !!v37.planId && !e.jira.issues[1].labels.has('x37') && !e.jira.issues[0].labels.has('x37'), S({ v37: v37.plan || v37, vr37: vr37.receipt }));
 
   // CX2 approved items that left the query are NOT counted as done
   e = await v7Env(modulePath, { n: 6 });
@@ -2905,6 +3106,7 @@ try {
   // Each control breaks ONE bulk safety property; the named test must go red.
   bulkControls = [
     ['emails-on', 'sendBulkNotification: false', 'sendBulkNotification: true', 'B1'],
+    ['lock-line-dropped', '  if (plan.lockedCount) line += ` ${plan.lockedCount} matching items cannot be edited', '  if (false) line += ` ${plan.lockedCount} matching items cannot be edited', 'K3'],
     ['no-inflight-dedupe-bulk', '.filter((id) => !inFlight.has(id))', '.filter(() => true)', 'D3'],
     ['no-fallback', 'if (Date.now() - startedAt < CHUNK_MS - 1500) { const c = await runChunk(plan, startedAt, inFlight, running > 0); edited = c.edited; confirmedKeys = c.keys; }', '', 'B4'],
     ['receipt-ignores-confirmed', 'verifiedReceipt(plan, startedAt + 17000, confirmedKeys)', 'verifiedReceipt(plan, startedAt + 17000)', 'L3'],
@@ -2945,7 +3147,7 @@ try {
     ['windows-breaks-kept', [[".replace(/\\r\\n?/g, '\\n').trim(); // one line-break style", ".trim(); // one line-break style"], ["const want = String(src.text).replace(/\\r\\n?/g, '\\n').trim();", 'const want = String(src.text).trim();'], [".replace(/\\r\\n?/g, '\\n') === want", ' === want']], 'W6'],
     ['undo-twice-allowed', [['    if (src.undoPlanId) {', '    if (false) {']], 'W7'],
     ['stuck-retried-forever', [['if (plan.rechecks[k] >= 3) plan.stuck.push(k); else again.push(k);', 'again.push(k);']], 'W8'],
-    ['finished-reads-as-success', [['  const leftAlone = (r.changedLater || 0) + (r.refusedByJira || 0) + (r.stuck || 0);', '  const leftAlone = 0;']], 'W9'],
+    ['finished-reads-as-success', [['  const leftAlone = (r.changedLater || 0) + (r.refusedByJira || 0) + (r.stuck || 0) + (r.unreadable || 0);', '  const leftAlone = 0;']], 'W9'],
     ['archive-batch-not-requeued', [['  if ((plan.inflight || []).length) { plan.retry = [...new Set([...(plan.retry || []), ...plan.inflight])]; plan.inflight = []; }', '']], 'W10']
   ];
   for (const c of wControls) {
@@ -2994,7 +3196,7 @@ try {
     ['parent-history-filtered', [["...(fieldId === 'IssueParentAssociation' ? {} : { fieldIds: [fieldId] })", "fieldIds: [fieldId]"]], 'PR2'],
     ['component-undo-same-op', [["    case 'component': case 'fixversion': return { name: (src.value || {}).name, op: (src.value || {}).op === 'remove' ? 'add' : 'remove' };", "    case 'component': case 'fixversion': return { name: (src.value || {}).name, op: (src.value || {}).op || 'add' };"]], 'PR3'],
     ['components-screen-lock', [["const LOCK_FIELD = { labels: 'labels', priority: 'priority', assignee: 'assignee', duedate: 'duedate' };", "const LOCK_FIELD = { labels: 'labels', priority: 'priority', assignee: 'assignee', duedate: 'duedate', component: 'components', fixversion: 'fixVersions' };"]], 'PR7'],
-    ['name-not-checked', [["    try { await searchPage(`${kind === 'component' ? 'component' : 'fixVersion'} = ${q(name)}`, ['id'], 1); }", "    try { }"]], 'PR4'],
+    ['name-not-checked', [["      if (nc.state === 'bad') return { ask: `No project here has a", "      if (false) return { ask: `No project here has a"]], 'PR4'],
     ['fixversion-undo-missing', [["    case 'fixversion': return putOrNamed(key, { update: { fixVersions: [{ [b.op]: { name: b.name } }] } }, 'no-such-value');\n    default: return 'refused:not-allowed';", "    default: return 'refused:not-allowed';"]], 'PR6']
   ];
   for (const c of pControls) {
@@ -3020,7 +3222,7 @@ try {
     ['sprint-field-hardcoded', [['    const sf = await sprintFieldId();', "    const sf = 'customfield_10020';"]], 'SP1'],
     ['undo-sprint-field-fixed', [["const undoFieldOf = (src) => ((src.kind === 'sprint') ? (src.value || {}).field : src.kind === 'text'", "const undoFieldOf = (src) => ((src.kind === 'sprint') ? 'customfield_10020' : src.kind === 'text'"]], 'SP2'],
     ['closed-sprint-allowed', [["    if (sp.state === 'closed') return { ask:", "    if (false) return { ask:"]], 'SP3'],
-    ['number-needs-items', [["  if (/^\\d+$/.test(want)) return { id: want, name: `sprint ${want}`, state: 'unknown' };", '  if (false) {}']], 'SP4'],
+    ['number-needs-items', [["    if (v.status === 200 && v.body && v.body.id) return", "    if (false) return"]], 'SP4'],
     ['backlog-undo-forgets-sprint', [["    case 'sprint': { const t = sprintIds(it.to); const gone = sprintIds(it.from).filter((x) => !t.includes(x)); return { id: gone.length ? gone[gone.length - 1] : null }; }", "    case 'sprint': { return { id: null }; }"]], 'SP5']
   ];
   for (const c of spControls) {
@@ -3066,7 +3268,7 @@ try {
   }
   rpReal = await runOneCardSuite(makeSandbox('real-rp'));
   rpControls = [
-    ['plan-can-apply', [["    let r = await planKeyStore.run(fresh, () => fn({ ...(payload || {}), dryRun: 'true', planId: undefined }, context));", '    let r = await planKeyStore.run(fresh, () => fn(payload || {}, context));']], 'RP1'],
+    ['plan-can-apply', [["    try { r = await planKeyStore.run(fresh, () => fn({ ...(payload || {}), dryRun: 'true', planId: undefined }, context)); }", '    try { r = await planKeyStore.run(fresh, () => fn(payload || {}, context)); }']], 'RP1'],
     ["card-not-checked", [["    if (cardSeal(payload.whatWillHappen, planId) !== want) return", "    if (false) return"]], "RP2"],
     ['card-exact-only', [["const cardNorm = (s) => String(s || '').toLowerCase().replace(", "const cardNorm = (s) => String(s || '').replace("]], 'RP3'],
     ['continue-unaccepted', [["  if (!(plan.chunks > 0)) return { blocked: 'Nothing was changed: that plan has not been accepted yet.", "  if (false) return { blocked: 'Nothing was changed: that plan has not been accepted yet."]], 'RP4'],
@@ -3124,7 +3326,32 @@ try {
   }
   cxReal = await runCodexSuite(makeSandbox('real-cx'));
   cxControls = [
-    ['zero-not-frozen', [["  if (plan.frozenN === undefined || plan.frozenN === null || plan.__frozen) return;", "  if (!plan.frozenN || plan.__frozen) return;"]], 'CX1'],
+    ['zero-gets-card', [["    if (!count) return { nothingToDo:", "    if (false) return { nothingToDo:"]], 'CX1'],
+    ['read-raw-error', [["catch (e) { const f = friendlySearchError(e); if (f) return f; throw e; } // v29 reads", "catch (e) { throw e; } // v29 reads"]], 'CX18'],
+    ['status-unstops', [["plan.status = r.finished ? 'done' : plan.notSupported ? 'stopped' : 'partial'; await savePlan(planKey(planId), plan); } // v29c", "plan.status = r.finished ? 'done' : 'partial'; await savePlan(planKey(planId), plan); } // v29c"]], 'CX20'],
+    ['export-live-query', [["  if (Array.isArray(a.ids)) {", "  if (false) {"]], 'CX21'],
+    ['create-zero-card', [["    if (parsed.length && dupSkip.length === parsed.length) return", "    if (false) return"]], 'CX22'],
+    ['word-403-as-meaning', [["    if (s.status !== 400) return friendlySearchError(e);", "    if (false) return friendlySearchError(e);"]], 'CX23'],
+    ['partway-hidden', [["    : sent.length - visible > 0\n", "    : false\n"]], 'CX24'],
+    ['partway-no-undo', [["      status: p.status === 'done' ? 'Finished' : p.status === 'stopped' && (p.done || 0) > 0", "      status: p.status === 'done' ? 'Finished' : false"]], 'CX24'],
+    ['partly-as-undone', [["    const leftBy = (u) => ((u.later || []).length + (u.refused || []).length + (u.stuck || []).length + (u.unreadable || []).length) > 0;", "    const leftBy = () => false;"]], 'CX25'],
+    ['query-unchecked', [["    if (c.state === 'bad') {", "    if (false) {"]], 'CX26'],
+    ['status-unchecked', [["    if (sc.state === 'bad') return { ask: `Jira does not know a status", "    if (false) return { ask: `Jira does not know a status"]], 'CX27'],
+    ['sprint-unchecked', [["    if (sc.state === 'bad') return { ask: `Jira has no sprint called", "    if (false) return { ask: `Jira has no sprint called"]], 'CX28'],
+    ['sprint-number-trusted', [["    if (v.status === 404 || v.status === 403 || v.status === 401) return", "    if (false) return"]], 'CX28'],
+    ['outage-as-ok', [["  if (!res.ok) return { state: 'unavailable' };", "  if (!res.ok) return { state: 'ok' };"]], 'CX29'],
+    ['parse-strips-order', [["    const v = String((payload || {})[k] || '').trim();", "    const v = String((payload || {})[k] || '').trim().replace(/\\s+order\\s+by\\s+[\\s\\S]*$/i, '');"]], 'CX30'],
+    ['query-keys-jql-only', [["const QUERY_KEYS = ['jql', 'copyFrom', 'meaning'];", "const QUERY_KEYS = ['jql'];"]], 'CX31'],
+    ['export-shared-name', [["`heavy-lifter-export-${stamp}-${randomBytes(3).toString('hex')}.csv`;", "`heavy-lifter-export-${stamp}.csv`;"]], 'CX32'],
+    ['export-departed-included', [["await searchPage(`(${a.jql}) AND issue in (", "await searchPage(`issue in ("]], 'CX32'],
+    ['order-by-naive', [["/^\\s+order\\s+by\\s/i.test(s.slice(i))) return s.slice(0, i).trim();", "/\\s+order\\s+by\\s/i.test(s)) return s.replace(/\\s+order\\s+by\\s+[\\s\\S]*$/i, '');"]], 'CX33'],
+    ['sprint-outage-absent', [["  catch (e) { const f = friendlySearchError(e); if (f) return f; throw e; } // v29j sprint", "  catch (e) { return { ask: 'No sprint called that exists here.' }; } // v29j sprint"]], 'CX34'],
+    ['unread-as-not-ours', [["        if (unread.length) plan.unreadable =", "        if (unread.length) plan.notOurs += unread.length; if (false) plan.unreadable ="]], 'CX35'],
+    ['plan-on-unchecked', [["    if (pre && pre.unchecked) return { retryLater:", "    if (false) return { retryLater:"]], 'CX29'],
+    ['sprint-failure-as-sprint', [["    if (sp.ask || sp.retryLater || sp.blocked) return sp; // v29k", "    if (sp.ask) return sp; // v29k"], ["draft.ask || draft.retryLater || draft.blocked) return draft;", "draft.ask) return draft;"]], 'CX34'],
+    ['scan-ignores-deadline', [["  const until = Math.min(started + LOCK_SCAN_MS, (planKeyStore.getStore() || {}).deadline || Infinity); // v29l", "  const until = started + LOCK_SCAN_MS; // v29l"]], 'CX36'],
+    ['unread-not-left-behind', [["(prev.stuck || []).length + (prev.unreadable || []).length); // v29l: unread = left behind", "(prev.stuck || []).length); // v29l: unread = left behind"]], 'CX37'],
+    ['plan-raw-error', [["catch (e) { const f = friendlySearchError(e); if (f) return f; throw e; } // v29 plans", "catch (e) { throw e; } // v29 plans"]], 'CX19'],
     ['departed-counted-done', [["      head = `Verified in Jira just now: ${Math.max(0,", "      const head2 = `Verified in Jira just now: ${Math.max(0,"]], 'CX2'],
     ['big-left-skipped', [["  if (finished && plan.frozenN) {", "  if (finished && plan.frozenN && plan.frozenN <= 5000) {"]], 'CX3'],
     ['refused-listed', [[".filter((x) => !refusedSet.has(String(x.id)) && !refusedSet.has(String(x.key)));", ".filter(() => true);"]], 'CX4'],
@@ -3214,7 +3441,7 @@ try {
     ['others-auto-used', [["      out.push({ phrase: p, meaning: f.jql, filterId: String(f.id), mine: !!(me && f.owner && f.owner.accountId === me),", "      out.push({ phrase: p, meaning: f.jql, filterId: String(f.id), mine: true,"]], 'TW2'],
     ['history-lost', [["      const history = `${String(cur.body.description || '').trim()}\\n${today()}: was ${cur.body.jql}`.trim().slice(-3800);", "      const history = '';"]], 'TW3'],
     ['forget-deletes', [["  'word-retire': (a) => runWordRename(a, WORD_RETIRED + a.phrase, 'retired'),", "  'word-retire': (a) => runWordDelete(a),"]], 'TW4'],
-    ['bad-jql-saved', [["  try { count = (await exactCount(meaning)).count; } catch (e) { return { ask:", "  try { count = (await exactCount(meaning)).count; } catch (e) { count = 0; } if (false) { return { ask:"]], 'TW5']
+    ['bad-jql-saved', [["      if (k === 'meaning') return { ask: `Jira does not understand that meaning", "      if (false) return { ask: `Jira does not understand that meaning"]], 'TW5']
   ];
   for (const c of twControls) {
     const res = await runWordsSuite(mutantMany('tw-' + c[0], c[1]));
@@ -3248,7 +3475,7 @@ try {
     ['unsorted', [["  rows.sort((x, y) => y.when - x.when);", '']], 'JB1'],
     ['receipt-not-stored', [["    plan.lastReceipt = r; // stored with the plan (the job page and later status reads need it)\n", '']], 'JB1'],
     ['who-leaks', [["      isUndo: p.mode === 'undo' || !!p.source || !!(p.args || {}).source\n", "      isUndo: p.mode === 'undo' || !!p.source || !!(p.args || {}).source, ranBy: 'user-1'\n"]], 'JB2'],
-    ['chat-undo-unseen', [["    if (p.undoPlanId && (byId.get(p.undoPlanId) || {}).status === 'done') undone.add(id);", '']], 'JB3']
+    ['chat-undo-unseen', [["    if (p.undoPlanId && (byId.get(p.undoPlanId) || {}).status === 'done') (leftBy(byId.get(p.undoPlanId)) ? partly : undone).add(id);", '']], 'JB3']
   ];
   for (const c of jbControls) {
     const res = await runJobsSuite(mutantMany('jb-' + c[0], c[1]));

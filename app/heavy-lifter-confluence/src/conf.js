@@ -170,10 +170,55 @@ function cqlProblem(cql) {
   }
   return depth === 0 && !quote ? null : 'That CQL has unbalanced brackets or quotes. Fix it and try again (nothing was changed).';
 }
+// v8 (measured live 2026-12-12 on the demo site): Confluence's search answers 200 and NO pages for a space key that does
+// not exist ("space = ZZQX"), so "0 pages" could mean "that space key is wrong" - and "space = HR OR space = ZZQX" would
+// quietly search HR alone. Every space key a query names is therefore looked up first (as the user). A label that does
+// not exist is a real zero (labels are free text), so labels are not checked.
+function cqlSpaceKeys(cql) {
+  const s = String(cql);
+  // v8b (Codex final review #5): look only at real "space" clauses. Text inside quotes - text ~ "space = ZZQX", or the
+  // find text of a replace - is masked first (same length, so positions still point into the original query).
+  const masked = s.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, (m) => m[0] + '\u0001'.repeat(Math.max(0, m.length - 2)) + m[m.length - 1]);
+  const keys = new Set();
+  const take = (start, len) => s.slice(start, start + len).trim().replace(/^["']|["']$/g, '');
+  for (const m of masked.matchAll(/\bspace(?:\.key)?\s*=\s*("[^"]*"|'[^']*'|[A-Za-z0-9_~-]+)/gi)) {
+    const v = take(m.index + m[0].length - m[1].length, m[1].length);
+    if (v) keys.add(v);
+  }
+  for (const m of masked.matchAll(/\bspace(?:\.key)?\s+in\s*\(([^)]*)\)/gi)) {
+    let at = m.index + m[0].indexOf('(') + 1;
+    for (const part of m[1].split(',')) { const v = take(at, part.length); if (v) keys.add(v); at += part.length + 1; }
+  }
+  return [...keys].slice(0, 10);
+}
+/** 'found' / 'missing' (no such key, or one this person cannot see) / 'unavailable' (the lookup itself failed). */
+async function spaceState(key) {
+  let r;
+  try { r = await api.asUser().requestConfluence(route`/wiki/api/v2/spaces?keys=${key}`, { headers: JSON_HEADERS }); } catch (e) { return 'unavailable'; }
+  if (!r.ok) return 'unavailable';
+  let j = null;
+  try { j = await r.json(); } catch (e) { j = null; }
+  if (!j || !Array.isArray(j.results)) return 'unavailable';
+  return j.results.length ? 'found' : 'missing';
+}
+async function visibleSpaces() {
+  try {
+    const r = await api.asUser().requestConfluence(route`/wiki/api/v2/spaces?limit=15`, { headers: JSON_HEADERS });
+    if (!r.ok) return '';
+    const l = (((await r.json()) || {}).results || []).map((s) => `${s.name || s.key} (${s.key})`);
+    return l.length ? ` Spaces you can see include: ${l.join(', ')}.` : '';
+  } catch (e) { return ''; }
+}
 /** Every page a CQL query finds (pages only, current only), up to cap. Follows Confluence's cursor - never stops at 25. */
 async function searchPages(cql, cap) {
   const bad = cqlProblem(String(cql));
   if (bad) return { error: bad };
+  let unchecked = false;
+  for (const key of cqlSpaceKeys(cql)) {
+    const st = await spaceState(key);
+    if (st === 'missing') return { error: `There is no space with the key "${key}" that you can see.${await visibleSpaces()} Which space do you mean? Nothing was changed.` };
+    if (st === 'unavailable') unchecked = true;
+  }
   const q = `type = page AND (${cql})`;
   const out = [];
   let cursor = null;
@@ -181,15 +226,17 @@ async function searchPages(cql, cap) {
     const r = cursor
       ? await api.asUser().requestConfluence(route`/wiki/rest/api/content/search?cql=${q}&limit=100&cursor=${cursor}`, { headers: JSON_HEADERS })
       : await api.asUser().requestConfluence(route`/wiki/rest/api/content/search?cql=${q}&limit=100`, { headers: JSON_HEADERS });
-    if (!r.ok) return { error: `Confluence would not run that search (${await confSays(r)}). Check the CQL.` };
+    if (!r.ok) return { error: `Confluence would not run that search (${await confSays(r)}). Which space or pages do you mean? Nothing was changed.` };
     const j = await r.json();
     for (const p of j.results || []) if (out.length < cap && (!p.type || p.type === 'page')) out.push({ id: String(p.id), title: p.title });
     const next = (j._links || {}).next;
     cursor = next ? new URLSearchParams(String(next).split('?')[1] || '').get('cursor') : null;
-    if (!cursor || !(j.results || []).length) return { pages: out, more: false };
+    if (!cursor || !(j.results || []).length) return { pages: out, more: false, ...(unchecked ? { unchecked } : {}) };
   }
-  return { pages: out, more: true };
+  return { pages: out, more: true, ...(unchecked ? { unchecked } : {}) };
 }
+const SPACE_UNCHECKED_PLAN = 'Confluence could not check the space key just now, so I have not planned the change (nothing was changed). Ask again in a moment.';
+const SPACE_UNCHECKED = 'Confluence could not check the space key just now, so a misspelt key would not have been caught. If it may be wrong, ask again in a moment.';
 async function getPage(id, version) {
   const r = version
     ? await api.asUser().requestConfluence(route`/wiki/api/v2/pages/${id}?body-format=storage&version=${version}`, { headers: JSON_HEADERS })
@@ -310,6 +357,7 @@ async function labelsPlan(payload) {
   if (!label || /[\s:]/.test(label)) return { ask: 'Which label? One word with no spaces or colons (Confluence labels cannot have them).' };
   const s = await searchPages(cql, PAGE_CAP);
   if (s.error) return { ask: s.error };
+  if (s.unchecked) return { retryLater: SPACE_UNCHECKED_PLAN }; // v8b labels: no plan on an unchecked space key
   if (!s.pages.length) return { nothingToDo: 'That query finds no pages, so nothing would change.' };
   const rand = newRand();
   await savePlan(rand, { kind: 'labels', op, label, cql, ids: s.pages.map((p) => p.id), pos: 0, changed: [], already: 0, refused: [], status: 'planned', chunks: 0, createdAt: new Date().toISOString() });
@@ -328,6 +376,7 @@ async function replacePlan(payload) {
   // Narrow with Confluence's own text search, then match EXACTLY on each page when the job runs.
   const s = await searchPages(`(${cql}) AND text ~ ${JSON.stringify(find.replace(/[\\"]/g, ' '))}`, PAGE_CAP);
   if (s.error) return { ask: s.error };
+  if (s.unchecked) return { retryLater: SPACE_UNCHECKED_PLAN }; // v8b replace: no plan on an unchecked space key
   if (!s.pages.length) return { nothingToDo: `No page in that query mentions "${find}", so nothing would change.` };
   const rand = newRand();
   await savePlan(rand, { kind: 'replace', cql, find, replace: rep, ids: s.pages.map((p) => p.id), pos: 0, changed: [], noMatch: 0, refused: [], status: 'planned', chunks: 0, createdAt: new Date().toISOString() });
@@ -688,7 +737,12 @@ export async function jobStatus(payload) {
   const plan = planId ? await loadPlan(planId) : undefined;
   if (!plan) return { blocked: 'No job with that planId.' };
   if (plan.sealedNoKey || plan.broken) return { status: plan.status, note: 'Use the exact planId from the plan to see the details.' };
-  return { status: plan.status, ...(plan.lastReceipt || {}), planId };
+  // v7 (judge polish): this replays the receipt saved when the job last ran - it does not re-read the pages. Say WHEN,
+  // instead of repeating "just now" from a receipt that may be hours old.
+  const at = plan.lastAppliedAt ? `${new Date(plan.lastAppliedAt).toISOString().replace('T', ' ').slice(0, 16)} UTC` : null;
+  const last = { ...(plan.lastReceipt || {}) };
+  if (at && typeof last.receipt === 'string') last.receipt = last.receipt.replace(/\bjust now\b/g, `at ${at}`);
+  return { status: plan.status, ...last, ...(at ? { receiptAsOf: at } : {}), planId };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -696,17 +750,17 @@ export async function jobStatus(payload) {
 // ---------------------------------------------------------------------------------------------------------------------
 export async function countPages(payload) {
   const cql = clean(payload.cql);
-  if (!cql) return 'Give me CQL, for example: space = HR AND label = "policy".';
+  if (!cql) return 'Which pages should I count? Tell me a space, a label or a title.';
   const s = await searchPages(cql, LIST_CAP);
   if (s.error) return s.error;
-  return { count: s.pages.length, capped: !!s.more, method: 'counted page by page from Confluence (nothing guessed)', ...(s.more ? { note: `More than ${LIST_CAP} pages match; I stopped counting there.` } : {}) };
+  return { count: s.pages.length, capped: !!s.more, method: 'counted page by page from Confluence (nothing guessed)', ...(s.more ? { note: `More than ${LIST_CAP} pages match; I stopped counting there.` } : {}), ...(s.unchecked ? { queryCheck: SPACE_UNCHECKED } : {}) };
 }
 export async function listPages(payload) {
   const cql = clean(payload.cql);
-  if (!cql) return 'Give me CQL, for example: space = HR AND label = "policy".';
+  if (!cql) return 'Which pages should I list? Tell me a space, a label or a title.';
   const s = await searchPages(cql, LIST_CAP);
   if (s.error) return s.error;
-  return { count: s.pages.length, capped: !!s.more, pages: s.pages };
+  return { count: s.pages.length, capped: !!s.more, pages: s.pages, ...(s.unchecked ? { queryCheck: SPACE_UNCHECKED } : {}) };
 }
 
 // Exported for the offline tests only.

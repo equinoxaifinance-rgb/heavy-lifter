@@ -35,14 +35,13 @@ modules:
         restores each page's version from before the job (pages edited since are
         left alone and named), puts labels back, and moves pages the job created
         to the space's trash. 7. If the user asks for something your actions
-        cannot do, say so plainly.
+        cannot do, say so plainly. 8. Never assume a space or page exists: if
+        a change does not name its space or pages, ask which ones first.
       conversationStarters:
-        - How many pages in the HR space are labelled policy?
-        - Replace "Acme Corp" with "Acme Inc" in every page of the Legal space
-        - Add the label needs-review to every page in IT Operations that
-          mentions VPN
-        - Create pages Week 1, Week 2, Week 3 and Week 4 under "Employee
-          Onboarding"
+        - How many pages were changed in the last 30 days?
+        - Add a label to every page in a space, then undo it
+        - Replace one phrase with another in every page of a space
+        - Create pages Week 1 to Week 4 under a parent page I choose
       actions:
         - count-pages
         - list-pages

@@ -88,9 +88,9 @@ const GROUPABLE = { status: 'status', assignee: 'assignee', priority: 'priority'
 // =====================================================================================
 // Action: count work items exactly (any size, never an estimate, never "50").
 // =====================================================================================
-export async function countWorkItems(payload) {
+async function countWorkItemsRaw(payload) {
   const jql = String(payload.jql || '').trim();
-  if (!jql) return 'Please give me a JQL query or describe which work items to count.';
+  if (!jql) return 'Which work items should I count? Tell me a project (for example: open work in project ABC) or some work item keys.';
   const { count, pages, capped } = await exactCount(jql);
   return { exactCount: count, capped, pagesRead: pages, method: 'counted by code across every page (not estimated)', jql };
 }
@@ -98,11 +98,11 @@ export async function countWorkItems(payload) {
 // =====================================================================================
 // Action: totals / averages / min / max of a number field, or counts, optionally grouped.
 // =====================================================================================
-export async function aggregateField(payload) {
+async function aggregateFieldRaw(payload) {
   const jql = String(payload.jql || '').trim();
   const op = String(payload.operation || 'sum').toLowerCase();
   const groupBy = GROUPABLE[String(payload.groupBy || '').toLowerCase()] || null;
-  if (!jql) return 'Please give me a JQL query.';
+  if (!jql) return 'Which work items? Tell me a project or some work item keys.';
   let field = null;
   if (op !== 'count') {
     field = await resolveField(payload.field);
@@ -168,10 +168,10 @@ function textChart(rows, key) {
 // =====================================================================================
 // Action: complete list (past 50), with key, summary, status, assignee.
 // =====================================================================================
-export async function listWorkItems(payload) {
+async function listWorkItemsRaw(payload) {
   const jql = String(payload.jql || '').trim();
   const limit = Math.min(Number(payload.limit) || 500, 1000);
-  if (!jql) return 'Please give me a JQL query.';
+  if (!jql) return 'Which work items? Tell me a project or some work item keys.';
   const total = await exactCount(jql);
   const { items } = await fetchAll(jql, ['summary', 'status', 'assignee']);
   const rows = items.slice(0, limit).map((i) => `${i.key} | ${(i.fields.status || {}).name || ''} | ${(i.fields.assignee || {}).displayName || 'Unassigned'} | ${i.fields.summary || ''}`);
@@ -185,12 +185,12 @@ export async function listWorkItems(payload) {
 // normal one-card jobs (archive the stale ones, link duplicates to their original and archive them, assign the rest).
 // The matching is done here, by code - the language model is never asked to "spot" duplicates in a list.
 // =====================================================================================
-const CLEAN_STOP = new Set(['a', 'an', 'the', 'to', 'of', 'in', 'on', 'for', 'and', 'or', 'is', 'be', 'with', 'at', 'by', 'from', 'it', 'this', 'that', 'please', 'new', 'not', 'are']);
+const CLEAN_STOP = new Set(['a', 'an', 'the', 'to', 'of', 'in', 'on', 'for', 'and', 'or', 'is', 'be', 'with', 'at', 'by', 'from', 'it', 'this', 'that', 'please', 'new', 'are']); // v29: 'not' carries meaning ("login works" vs "login does not work")
 const CLEAN_DUP = 0.8;        // share of words two summaries must have in common to count as likely duplicates
 const CLEAN_READ_CAP = 3000;  // open items read for one analysis (one Forge call must finish in ~25 s)
 /** The words of a summary that carry meaning: lower case, no punctuation, no leading "[tag]", no filler words. */
 function summaryWords(s) {
-  return new Set(String(s || '').toLowerCase().replace(/^\s*\[[^\]]*\]\s*/, '').replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((w) => w && !CLEAN_STOP.has(w)));
+  return new Set(String(s || '').toLowerCase().replace(/^\s*\[[^\]]*\]\s*/, '').replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter((w) => w && !CLEAN_STOP.has(w)));
 }
 /** Share of words two summaries have in common (Jaccard: shared / all distinct). */
 function wordOverlap(a, b) {
@@ -199,8 +199,8 @@ function wordOverlap(a, b) {
   for (const w of a) if (b.has(w)) both++;
   return both / (a.size + b.size - both);
 }
-export async function backlogCleanup(payload) {
-  const jql = String(payload.jql || '').trim().replace(/\s+order\s+by\s+[\s\S]*$/i, '');
+async function backlogCleanupRaw(payload) {
+  const jql = String(payload.jql || '').trim().replace(/^[\s\S]*$/, dropOrderBy);
   if (!jql) return 'Tell me which work items to look at - a project (for example project = FAC) or a JQL query.';
   const bad = jqlProblem(jql);
   if (bad) return bad;
@@ -574,7 +574,21 @@ function jqlProblem(jql) {
     else if (ch === '(') depth++;
     else if (ch === ')' && --depth < 0) break;
   }
-  return depth === 0 && !quote ? null : 'That JQL query has unbalanced brackets or quotes. Fix it and try again (nothing was changed).';
+  return depth === 0 && !quote ? null : 'That search has unbalanced brackets or quotes, so I did not run it (nothing was changed). Tell me the project or work item keys again, or fix the brackets.';
+}
+/** Drops a top-level "ORDER BY ..." from a JQL query (the job adds its own conditions and order) - never one inside quotes,
+ *  so summary ~ "purchase order by vendor" survives intact. (v29j, Codex final review #4: a plain regex cut the phrase and
+ *  then reported "unbalanced quotes" for a valid query.) */
+function dropOrderBy(jql) {
+  const s = String(jql);
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) { if (ch === '\\') i++; else if (ch === quote) quote = null; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (/\s/.test(ch) && /^\s+order\s+by\s/i.test(s.slice(i))) return s.slice(0, i).trim();
+  }
+  return s;
 }
 const toToken = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
 const fromToken = (t) => { try { return JSON.parse(Buffer.from(String(t), 'base64url').toString('utf8')); } catch (e) { return null; } };
@@ -727,26 +741,33 @@ async function pool(items, limit, fn) {
  * Bounded: at most MAX_COMBOS groups and LOCK_SCAN_MS; anything unchecked is still caught item-by-item at edit time.
  */
 const MAX_COMBOS = 150, LOCK_SCAN_MS = 7000;
+// v29l: the lock scan must be finished this long after planning began (query check included); what it has not reached
+// by then stays safe - each item is still checked one by one when the job runs. globalThis.__HL_PLAN_SCAN_MS: tests only.
+const PLAN_SCAN_MS = Number(globalThis.__HL_PLAN_SCAN_MS) || 10000;
 async function findLockedGroups(draft) {
   const started = Date.now();
+  const until = Math.min(started + LOCK_SCAN_MS, (planKeyStore.getStore() || {}).deadline || Infinity); // v29l
+  let skipped = 0;
   // Status moves do not use the edit screen (they use the workflow's transitions, checked item by item), so no scan.
   const lockField = LOCK_FIELD[draft.kind || 'labels'];
   if (!lockField) return { locked: [], unchecked: 0, groups: 0, ms: 0 };
   const scope = needsJql(draft);
   // 1. Which projects does this job touch?
+  if (Date.now() > until) return { locked: [], unchecked: 1, groups: 0, ms: Date.now() - started }; // v29l: out of time - skip the optional scan
   const projRes = await api.asUser().requestJira(route`/rest/api/3/project/search?maxResults=100`);
   const projects = projRes.ok ? ((await projRes.json()).values || []).map((p) => p.key) : [];
-  const used = (await pool(projects, 10, async (key) => ((await approxCount(`${scope} AND project = ${q(key)}`)) > 0 ? key : null))).filter(Boolean);
+  const used = (await pool(projects, 10, async (key) => { if (Date.now() > until) { skipped++; return null; } return (await approxCount(`${scope} AND project = ${q(key)}`)) > 0 ? key : null; })).filter(Boolean);
   // 2. Every (type, status) the project's workflows allow.
   const combos = [];
   for (const key of used) {
+    if (Date.now() > until) { skipped++; continue; }
     const r = await api.asUser().requestJira(route`/rest/api/3/project/${key}/statuses`);
     if (!r.ok) continue;
     for (const t of await r.json()) for (const s of t.statuses || []) combos.push({ project: key, issuetype: t.name, status: s.name });
   }
   // 3. One real item per group that the job would touch: can its labels be edited at all?
   const checked = await pool(combos.slice(0, MAX_COMBOS), 15, async (c) => {
-    if (Date.now() - started > LOCK_SCAN_MS) return { ...c, unchecked: true };
+    if (Date.now() > until) return { ...c, unchecked: true };
     const clause = `(project = ${q(c.project)} AND issuetype = ${q(c.issuetype)} AND status = ${q(c.status)})`;
     const hit = ((await searchPage(`${scope} AND ${clause}`, ['id'], 1)).issues || [])[0];
     if (!hit) return null; // nobody in this group needs the change
@@ -759,7 +780,7 @@ async function findLockedGroups(draft) {
   });
   const locked = checked.filter((c) => c && !c.unchecked);
   for (const l of locked) l.count = await approxCount(`${scope} AND ${l.clause}`);
-  return { locked, unchecked: checked.filter((c) => c && c.unchecked).length + Math.max(0, combos.length - MAX_COMBOS), groups: combos.length, ms: Date.now() - started };
+  return { locked, unchecked: checked.filter((c) => c && c.unchecked).length + Math.max(0, combos.length - MAX_COMBOS) + skipped, groups: combos.length, ms: Date.now() - started };
 }
 
 /** Refresh every unfinished Jira bulk task of this plan (as the user). Returns how many are still running. */
@@ -883,7 +904,7 @@ async function verifiedReceipt(plan, deadline = 0, confirmedKeys = []) {
     const why = Object.entries(plan.refuseReasons || {}).map(([k, n]) => `${n} ${REFUSE_WORDS[k] || k}`).join('; ');
     line += ` Jira refused ${refused} of them (${why || 'you are not allowed to edit them, or Jira locks that field on them'}); I left those alone.`;
   }
-  if (plan.lockedCount) line += ` ${plan.lockedCount} matching items are locked by Jira's workflow for everyone and were left out from the start.`;
+  if (plan.lockedCount) line += ` ${plan.lockedCount} matching items cannot be edited in their current workflow status, so they were left out from the start.`;
   if ((plan.outsiders || []).length) line += ` ${plan.outsiders.length} work item(s) started matching the query after you approved the plan; they were not in it and were left alone.`;
   if (plan.viaSteps) line += ` ${plan.viaSteps} had no direct step there, so each went through one in-between status of its own workflow.`;
   line += nearestLine(plan);
@@ -1179,7 +1200,7 @@ async function runChunk(plan, startedAt, inFlight = new Set(), fromOtherEnd = fa
 /** Label jobs: the original draft builder. Returns a draft, or a string telling the user what is missing. */
 async function labelDraft(payload, mode, jql) {
   const label = String(payload.label || '').trim().replace(/\s+/g, '-');
-  if (!jql || !label) return 'I need both a JQL query and a label.';
+  if (!jql || !label) return 'I need both the work items (a project or some keys) and the label.';
   return { mode, jql, label };
 }
 
@@ -1193,11 +1214,11 @@ async function bulkLabel(payload, mode, context, buildDraft = labelDraft) {
 
   if (dryRun) {
     // Any ORDER BY is dropped: the job wraps the query in its own conditions and picks its own order.
-    const jql = String(payload.jql || '').trim().replace(/\s+order\s+by\s+[\s\S]*$/i, '');
+    const jql = String(payload.jql || '').trim().replace(/^[\s\S]*$/, dropOrderBy);
     const badJql = jql && jqlProblem(jql);
     if (badJql) return badJql;
     const draft = await buildDraft(payload, mode, jql);
-    if (typeof draft === 'string' || draft.ask) return draft; // something is missing or ambiguous: ask the user
+    if (typeof draft === 'string' || draft.ask || draft.retryLater || draft.blocked) return draft; // missing, ambiguous, or Jira could not answer: never a plan (v29k)
     // Which groups does Jira's workflow lock against ANY edit? Found now, shown in the plan, left out of the job.
     const scan = await findLockedGroups(draft);
     draft.lockedClauses = scan.locked.map((l) => l.clause);
@@ -1206,6 +1227,8 @@ async function bulkLabel(payload, mode, context, buildDraft = labelDraft) {
     const fr = await collectIds(needsJql(draft), FREEZE_MAX);
     if (fr.capped) return { ask: `More than ${FREEZE_MAX.toLocaleString('en-US')} work items match. One job takes up to ${FREEZE_MAX.toLocaleString('en-US')} - narrow the query (for example by project, status or created date) and plan again.` };
     const count = fr.ids.length, capped = false;
+    // v29: nothing needs this change -> no plan and no Accept card (a card for 0 items asks the user to approve nothing).
+    if (!count) return { nothingToDo: `No work items need this: none match${lockedCount ? ` (apart from ${lockedCount} that Jira's workflow does not allow editing in their current status)` : ''}, or every match is already that way. Nothing was planned and nothing changed.`, next: 'Ask the user which project or work item keys they meant, or try a different search.' };
     const pfield = (draft.kind || 'labels') === 'sprint' ? (draft.value || {}).field : PREVIEW_FIELD[draft.kind || 'labels'];
     const firstPage = ((await searchPage(needsJql(draft), ['summary', ...(pfield ? [pfield] : [])], 10)).issues || []);
     const sample = firstPage.map((i) => i.key);
@@ -1227,7 +1250,7 @@ async function bulkLabel(payload, mode, context, buildDraft = labelDraft) {
       ...(draft.kind === 'status' ? { note: 'Status moves follow each item\'s own workflow, one item at a time (Jira\'s bulk engine skips workflow steps that have a screen). Items with no path to that status, or whose step asks for extra fields, are refused and reported - never forced.' } : {}),
       planId: newPlanId, sample, capped, preview,
       frozen: `Only these ${count} items will be touched, even if more match the query later; any of them that changes before the job reaches it is left alone and named.`,
-      ...(lockedCount ? { lockedByJiraWorkflow: `${lockedCount} more items match, but Jira's workflow locks them against any edit (by anyone), so they are left out: ${scan.locked.map((l) => `${l.count} ${l.issuetype} in status ${l.status}`).join('; ')}.` } : {}),
+      ...(lockedCount ? { lockedByJiraWorkflow: `${lockedCount} more items match, but Jira's workflow does not allow editing them in their current status, so they are left out: ${scan.locked.map((l) => `${l.count} ${l.issuetype} in status ${l.status}`).join('; ')}.` } : {}),
       next: `To apply, confirm and I will start it with dryRun false and planId ${newPlanId}.`
     };
   }
@@ -1277,7 +1300,7 @@ async function bulkLabel(payload, mode, context, buildDraft = labelDraft) {
     // Only wait for a lagging search index if we can still answer well inside Rovo's ~20-second retry.
     let r;
     try { r = await verifiedReceipt(plan, startedAt + 17000, confirmedKeys); }
-    catch (e) { r = { receipt: `I changed ${edited} item(s) in this step but could not re-check Jira just now. Ask for the status of plan ${planId} to re-check.`, finished: false, stillNeeding: null, refusedByJira: (plan.skipKeys || []).length }; }
+    catch (e) { r = { receipt: `I changed ${edited} item(s) in this step but could not re-check Jira just now. Ask for the status to re-check.`, finished: false, stillNeeding: null, refusedByJira: (plan.skipKeys || []).length }; }
     plan.status = running > 0 ? 'jira-working' : (r.finished ? 'done' : 'partial');
     plan.leaseUntil = 0;
     plan.lastReceipt = r; // stored with the plan (the job page and later status reads need it)
@@ -1292,10 +1315,10 @@ async function bulkLabel(payload, mode, context, buildDraft = labelDraft) {
     jiraBulkTasks: (plan.tasks || []).map((t) => ({ taskId: t.taskId, items: t.size, status: t.status, progressPercent: t.progressPercent })),
     ...(bulk && bulk.fallback ? { bulkFallbackReason: bulk.fallback } : {}),
     next: running > 0
-      ? `Jira is now changing ${bulk && bulk.items ? bulk.items : 'the'} items in the background as you (measured about 2 items per second per task, up to 4 tasks at once). Ask "status of plan ${planId}" any time - that needs no approval. When the tasks finish, if items remain, say "continue plan ${planId}".`
+      ? `Jira is now changing ${bulk && bulk.items ? bulk.items : 'the'} items in the background as you (measured about 2 items per second per task, up to 4 tasks at once). Ask "status" any time - that needs no approval. When the tasks finish, if items remain, say "continue".`
       : r.finished
         ? 'Finished.'
-        : `More remain. Say "continue plan ${planId}" and I will do the next part with the same plan.`
+        : `More remain. Say "continue" and I will do the next part with the same plan.`
   };
 }
 export async function bulkAddLabel(payload, context) { return bulkLabel(payload, 'add', context); }
@@ -1337,7 +1360,7 @@ async function jobStatusLocked(planId, plan) {
     planId, status: plan.status, ...r,
     jiraBulkTasks: (plan.tasks || []).map((t) => ({ taskId: t.taskId, items: t.size, status: t.status, progressPercent: t.progressPercent, failed: t.failed })),
     next: running > 0 ? `Jira is still working (${running} task(s) running).`
-      : r.finished ? 'Finished.' : `Jira's tasks are done and ${r.stillNeeding} still need it. Say "continue plan ${planId}" to hand Jira the next part.`
+      : r.finished ? 'Finished.' : `Jira's tasks are done and ${r.stillNeeding} still need it. Say "continue" to hand Jira the next part.`
   };
 }
 
@@ -1373,16 +1396,24 @@ async function sprintFieldId() {
 /** A sprint by id or by NAME (Rovo needs the id - ROVO-992). Read from an item already in it; JQL rejects unknown names. */
 async function findSprint(raw, sf) {
   const want = String(raw).trim();
+  if (/^\d+$/.test(want)) { // v29h: a number is checked with the sprint API - an empty search proves nothing
+    const v = await readJson(route`/rest/agile/1.0/sprint/${want}`);
+    if (v.status === 200 && v.body && v.body.id) return { id: v.body.id, name: v.body.name, state: v.body.state };
+    if (v.status === 404 || v.status === 403 || v.status === 401) return { ask: `Jira has no sprint number ${want} that you can see. Give the sprint's name as it appears on the board.` };
+    return { ask: 'Jira could not check that sprint just now. Ask again in a moment.' };
+  }
+  { const sc = await checkJql(`sprint = ${q(want)}`); // v29h: live search answers 200 + nothing for an unknown sprint name
+    if (sc.state === 'bad') return { ask: `Jira has no sprint called "${want}" that you can see. Check the name as it appears on the board.` };
+    if (sc.state === 'unavailable') return { ask: 'Jira could not check that sprint name just now. Ask again in a moment.' }; }
   let body;
   try { body = await searchPage(/^\d+$/.test(want) ? `sprint = ${want}` : `sprint = ${q(want)}`, [sf], 50); }
-  catch (e) { return { ask: `No sprint called "${want}" exists here. Check the name as it appears on the board.` }; }
+  catch (e) { const f = friendlySearchError(e); if (f) return f; throw e; } // v29j sprint: a failed search is not a missing sprint
   const hits = new Map();
   for (const it of body.issues || []) for (const s of ((it.fields || {})[sf] || [])) {
     if (String(s.id) === want || String(s.name).toLowerCase() === want.toLowerCase()) hits.set(String(s.id), s);
   }
   if (hits.size > 1) return { ask: `More than one sprint is called "${want}" (ids ${[...hits.keys()].join(', ')}). Which one? Give its number.` };
   if (hits.size === 1) { const s = [...hits.values()][0]; return { id: s.id, name: s.name, state: s.state }; }
-  if (/^\d+$/.test(want)) return { id: want, name: `sprint ${want}`, state: 'unknown' }; // Jira accepted the number in JQL
   return { ask: `Sprint "${want}" exists but has no work items yet, so I cannot read its id without board access. Give me its number (from the board's sprint menu), or put one item in it first.` };
 }
 
@@ -1414,7 +1445,7 @@ async function fieldDraft(payload, mode, jql) {
     if (!sf) return { ask: 'This site has no sprint field (sprints need a Jira Software scrum board).' };
     if (field === 'backlog' || clear || /^backlog$/i.test(raw)) return { mode, kind: 'sprint', jql, value: { field: sf } };
     const sp = await findSprint(raw, sf);
-    if (sp.ask) return sp;
+    if (sp.ask || sp.retryLater || sp.blocked) return sp; // v29k: a failed lookup is never a sprint
     if (sp.state === 'closed') return { ask: `Sprint "${sp.name}" is closed; Jira cannot move items into it. Choose an active or future sprint.` };
     return { mode, kind: 'sprint', jql, value: { field: sf, id: String(sp.id), name: sp.name } };
   }
@@ -1433,18 +1464,21 @@ async function fieldDraft(payload, mode, jql) {
     const name = (m ? m[3] : raw).trim();
     if (!name) return { ask: `Which ${kind === 'component' ? 'component' : 'fix version'} should I ${op}?` };
     // Jira rejects a JQL that names a component/version no project has - so this also checks the name exists.
-    try { await searchPage(`${kind === 'component' ? 'component' : 'fixVersion'} = ${q(name)}`, ['id'], 1); }
-    catch (e) { return { ask: `No project here has a ${kind === 'component' ? 'component' : 'fix version'} called "${name}". Check the name.` }; }
+    { const nc = await checkJql(`${kind === 'component' ? 'component' : 'fixVersion'} = ${q(name)}`); // v29h: live search answers 200 + nothing for an unknown name
+      if (nc.state === 'bad') return { ask: `No project here has a ${kind === 'component' ? 'component' : 'fix version'} called "${name}" that you can see. Check the name.` };
+      if (nc.state === 'unavailable') return { ask: `Jira could not check that ${kind === 'component' ? 'component' : 'fix version'} name just now. Ask again in a moment.` }; }
     return { mode, kind, jql, value: { name, op } };
   }
-  return { ask: `I can change these fields on many items: priority, assignee, due date, parent, components, fix versions, sprint. Labels have their own action, and status has move-status. "${payload.field}" is not supported yet.` };
+  return { ask: `I can change these fields on many items: priority, assignee, due date, parent, components, fix versions, sprint. (Labels and status changes work too - just ask.) "${payload.field}" is not supported yet.` };
 }
 
-/** Draft for "move these items to status X". The status must exist (Jira rejects a JQL with an unknown status). */
+/** Draft for "move these items to status X". The status must exist (Jira's strict JQL check names an unknown one). */
 async function statusDraft(payload, mode, jql) {
   const name = String(payload.status || '').trim();
   if (!jql || !name) return 'I need a JQL query and the status to move the items to.';
-  try { await searchPage(`status = ${q(name)}`, ['id'], 1); } catch (e) { return { ask: `Jira does not know a status called "${name}". Check the name as it appears on the board.` }; }
+  { const sc = await checkJql(`status = ${q(name)}`); // v29h: live search answers 200 + nothing for an unknown status
+    if (sc.state === 'bad') return { ask: `Jira does not know a status called "${name}". Check the name as it appears on the board.` };
+    if (sc.state === 'unavailable') return { ask: 'Jira could not check that status name just now. Ask again in a moment.' }; }
   const fields = parseFieldValues(payload.fields);
   return { mode, kind: 'status', jql, value: { name, ...(Object.keys(fields).length ? { fields } : {}) } };
 }
@@ -1688,7 +1722,7 @@ async function listJob(payload, kind, context) {
   console.log(`[heavy-lifter] ${kind} call dryRun=${dryRun} planId=${planKey(planId) || '-'}`);
 
   if (dryRun) {
-    const jql = String(payload.jql || '').trim().replace(/\s+order\s+by\s+[\s\S]*$/i, '');
+    const jql = String(payload.jql || '').trim().replace(/^[\s\S]*$/, dropOrderBy);
     const text = String(payload.text || '').replace(/\r\n?/g, '\n').trim(); // one line-break style, so undo can always match it
     if (!jql) return 'I need a JQL query that selects the work items.';
     const badJql = jqlProblem(jql);
@@ -1860,7 +1894,7 @@ async function listJob(payload, kind, context) {
     console.log(`[heavy-lifter] ${kind} plan=${rand} n=${plan.chunks} engine=${engine} pos=${plan.pos}/${plan.total} done=${plan.done} refused=${(plan.refused || []).length} retry=${(plan.retry || []).length} unknown=${(plan.unknown || []).length} running=${running} status=${plan.status} ms=${Date.now() - startedAt}`);
   }
   const r = plan.lastReceipt;
-  return { planId, engine, ...r, next: r.finished ? 'Finished.' : running > 0 ? `Jira is working in the background. Ask "status of plan ${planId}" any time.` : `More remain. Say "continue plan ${planId}" and I will do the next part with the same plan.` };
+  return { planId, engine, ...r, next: r.finished ? 'Finished.' : running > 0 ? `Jira is working in the background. Ask "status" any time.` : `More remain. Say "continue" and I will do the next part with the same plan.` };
 }
 
 async function listJobStatus(planId, plan) {
@@ -1869,7 +1903,7 @@ async function listJobStatus(planId, plan) {
   const r = await listReceipt(plan, rand, running);
   if (running === 0 && (plan.status === 'jira-working' || plan.status === 'done')) plan.status = r.finished ? 'done' : 'partial';
   await savePlan(rand, plan);
-  return { planId, status: plan.status, ...r, next: running > 0 ? `Jira is still working (${running} task(s) running).` : r.finished ? 'Finished.' : `Say "continue plan ${planId}" to do the next part.` };
+  return { planId, status: plan.status, ...r, next: running > 0 ? `Jira is still working (${running} task(s) running).` : r.finished ? 'Finished.' : `Say "continue" to do the next part.` };
 }
 
 export async function bulkComment(payload, context) { return listJob(payload, 'comment', context); }
@@ -1908,7 +1942,7 @@ export async function bulkDelete(payload, context) {
 }
 
 // =====================================================================================
-// v7.2 UNDO FOR DELETE (owner request, 2026-12-10: make "can it be undone?" a yes).
+// v7.2 UNDO FOR DELETE (2026-12-10: make a delete undoable wherever Jira allows it).
 // Rovo's own answer: "I can't directly undo the deletion. Jira Cloud doesn't have a recycle bin for individual work
 // items" (JRACLOUD-36415, 725 votes, open since 2014). Heavy Lifter's "delete" ARCHIVES by default: the items vanish
 // from searches, boards and lists, and "undo" brings back the SAME items - same keys, comments, history. Nothing is
@@ -1972,7 +2006,9 @@ async function archiveReceipt(plan, rand, waitForIndex = false) {
   if (refusedIds.length) line += ` Jira refused ${refusedIds.length} (${why}); I left those alone.`;
   if (plan.notSupported) line = plan.kind === 'restore'
     ? `Jira would not restore these (answered ${plan.notSupported}): you need to be a Jira admin on a site whose plan includes archiving. ${line}`
-    : `Nothing more was removed: this site cannot archive work items for you (Jira answered ${plan.notSupported}) - archiving needs a Premium or Enterprise plan and Jira admin rights. If you want them gone permanently instead, ask me to delete them permanently (that cannot be undone).`;
+    : sent.length - visible > 0
+      ? `Stopped part-way: this site cannot archive more work items for you (Jira answered ${plan.notSupported}) - archiving needs a Premium or Enterprise plan and Jira admin rights, so nothing more will be tried. ${line}`
+      : `Nothing was removed: this site cannot archive work items for you (Jira answered ${plan.notSupported}) - archiving needs a Premium or Enterprise plan and Jira admin rights. The items stay as they are, and nothing more will be tried.`;
   return { receipt: line, finished, [plan.kind === 'restore' ? 'restored' : 'archived']: plan.kind === 'restore' ? visible : sent.length - visible,
     retryPending: retry, notStarted: plan.total - plan.pos, refusedByJira: refusedIds.length, refusedSample: refusedIds.slice(0, 10), ...(plan.notSupported ? { archiveNotSupported: true } : {}) };
 }
@@ -2000,7 +2036,7 @@ async function archiveJob(payload, kind) {
       if (!ids.length) return 'Tell me which removal job to undo (its planId) or which work item keys to restore.';
       keys = ids.slice(0, 10);
     } else {
-      const jql = String(payload.jql || '').trim().replace(/\s+order\s+by\s+[\s\S]*$/i, '');
+      const jql = String(payload.jql || '').trim().replace(/^[\s\S]*$/, dropOrderBy);
       if (!jql) return 'I need a JQL query that selects the work items.';
       const badJql = jqlProblem(jql);
       if (badJql) return badJql;
@@ -2031,6 +2067,7 @@ async function archiveJob(payload, kind) {
   if (!plan || plan.mode !== kind) return { blocked: 'No approved plan. I must show you the plan first (dry run), then you confirm with its planId.', planIdReceived: planId || null };
   const rand = planKey(planId);
   if (plan.status === 'done') return { alreadyDone: true, planId, ...(await archiveReceipt(plan, rand)) };
+  if (plan.status === 'stopped') return { planId, ...(plan.lastReceipt || {}), stopped: true, next: 'Stopped earlier: Jira will not archive these items for you, so nothing more will be tried.' }; // v29: terminal
   if ((plan.leaseUntil && plan.leaseUntil > Date.now()) || !(await takeLock(planId, plan))) return { busy: true, planId, note: 'Part of this job is running right now.', ...(await archiveReceipt(plan, rand)) };
   plan.leaseUntil = Date.now() + LEASE_MS; plan.status = 'working'; plan.chunks = (plan.chunks || 0) + 1; plan.notSupported = null;
   // A call that died mid-batch: its batch is simply tried again (archiving/unarchiving twice is harmless).
@@ -2068,21 +2105,21 @@ async function archiveJob(payload, kind) {
     }
   } finally {
     const r = await archiveReceipt(plan, rand, Date.now() - startedAt < 15000);
-    plan.status = r.finished ? 'done' : 'partial';
+    plan.status = r.finished ? 'done' : plan.notSupported ? 'stopped' : 'partial'; // v29: a site that cannot archive is final
     plan.leaseUntil = 0; plan.lastReceipt = r;
     await savePlan(rand, plan);
     await dropLock(rand);
     console.log(`[heavy-lifter] ${kind} plan=${rand} n=${plan.chunks} pos=${plan.pos}/${plan.total} updated=${plan.done} refused=${(plan.refused || []).length} retry=${(plan.retry || []).length} notSupported=${plan.notSupported || '-'} status=${plan.status} ms=${Date.now() - startedAt}`);
   }
   const r = plan.lastReceipt;
-  return { planId, ...r, next: r.finished ? (kind === 'archive' ? `Finished. To undo, ask me to restore plan ${planId}.` : 'Finished.') : plan.notSupported ? 'Stopped.' : `More remain. Say "continue plan ${planId}" and I will do the next part.` };
+  return { planId, ...r, ...(!r.finished && plan.notSupported ? { stopped: true } : {}), next: r.finished ? (kind === 'archive' ? 'Finished. To undo, say "undo that".' : 'Finished.') : plan.notSupported ? 'Stopped: Jira will not archive these items for you. Do not continue this plan.' : `More remain. Say "continue" and I will do the next part.` };
 }
 
 async function archiveJobStatus(planId, plan) {
   const r = await archiveReceipt(plan, planKey(planId));
   // The live count decides: a job that was waiting on Jira's search index becomes done once Jira shows it.
-  if (plan.status !== 'working') { plan.status = r.finished ? 'done' : 'partial'; await savePlan(planKey(planId), plan); }
-  return { planId, status: plan.status, ...r };
+  if (plan.status !== 'working') { plan.status = r.finished ? 'done' : plan.notSupported ? 'stopped' : 'partial'; await savePlan(planKey(planId), plan); } // v29c: stopped stays stopped
+  return { planId, status: plan.status, ...r, ...(plan.status === 'stopped' ? { stopped: true } : {}) };
 }
 
 export async function bulkRestore(payload, context) { return archiveJob(payload, 'restore'); }
@@ -2317,13 +2354,14 @@ async function undoReceipt(plan) {
   const apps = Object.entries(plan.laterApps || {});
   if (apps.length) line += ` ${apps.map(([k]) => k).slice(0, 5).join(', ')} ${apps.length === 1 ? 'was' : 'were'} changed back by ${[...new Set(apps.map(([, n]) => n))].join(', ')} - a Jira automation rule, which will reset them again until that rule is changed.`;
   if (notOurs) line += ` ${notOurs} were not changed by that job (nothing to undo).`;
+  if ((plan.unreadable || []).length) line += ` ${plan.unreadable.length} could not be read (deleted, or you can no longer open them), so they were not undone.`;
   line += nearestLine(plan);
   if ((plan.unconfirmed || []).length) line += ` ${plan.unconfirmed.length} did not read back as expected yet (I will look again on "continue"): ${plan.unconfirmed.slice(0, 5).join(', ')}.`;
   if ((plan.stuck || []).length) line += ` ${plan.stuck.length} would not stay put back after 3 tries - something in Jira keeps changing them; check them by hand: ${plan.stuck.slice(0, 5).join(', ')}${plan.stuck.length > 5 ? ', ...' : ''}.`;
   if (retry) line += ` ${retry} hit a temporary Jira error and will be tried again on "continue".`;
   if (plan.total - plan.pos > 0) line += ` ${plan.total - plan.pos} not started yet.`;
   if (refused) line += ` Jira refused ${refused} (${why}).`;
-  return { receipt: line, finished: plan.pos >= plan.total && retry === 0 && !(plan.unconfirmed || []).length && !(plan.inflight || []).length, undone: plan.done || 0, changedLater: later.length, notChangedByJob: notOurs, refusedByJira: refused, unconfirmed: (plan.unconfirmed || []).length, stuck: (plan.stuck || []).length };
+  return { receipt: line, finished: plan.pos >= plan.total && retry === 0 && !(plan.unconfirmed || []).length && !(plan.inflight || []).length, undone: plan.done || 0, changedLater: later.length, notChangedByJob: notOurs, unreadable: (plan.unreadable || []).length, refusedByJira: refused, unconfirmed: (plan.unconfirmed || []).length, stuck: (plan.stuck || []).length };
 }
 
 /** Comment undo: remove the comment that job posted on this item (by me, same text, inside the job's time window). */
@@ -2429,7 +2467,7 @@ async function undoJob(payload) {
     if (src.kind === 'obj') return objUndoPlan(fromId, src); // a sprint / release: the opposite job, shown first
     if (src.kind === 'create' || src.kind === 'request') {
       // Undo of a create job (or of raised service requests) = remove exactly the items it created (archived: hidden everywhere, nothing erased).
-      if ((src.inflight || []).length || src.settling || (src.retry || []).length) return { ask: `That create job has ${(src.inflight || []).length + (src.retry || []).length} line(s) whose outcome is not confirmed yet. Say "continue plan ${fromId}" first so I can confirm exactly what Jira made - then undo removes all of it.` };
+      if ((src.inflight || []).length || src.settling || (src.retry || []).length) return { ask: `That create job has ${(src.inflight || []).length + (src.retry || []).length} line(s) whose outcome is not confirmed yet. Say "continue" on that create job first so I can confirm exactly what Jira made - then undo removes all of it.`, continuePlanId: fromId };
       if (src.kind === 'request' && (src.unknown || []).length && await recoverLostRequests(src, planKey(fromId))) await savePlan(fromId, src);
       const ids = await changedRefs(planKey(fromId), src);
       const lostNote = src.kind === 'request' && (src.unknown || []).length ? ` ${src.unknown.length} request(s) whose answer was lost could not be found, so this undo cannot remove them - check by hand: ${src.unknown.map((i) => `"${(src.lines || [])[i] || `line ${i + 1}`}"`).join(', ').slice(0, 200)}.` : '';
@@ -2449,12 +2487,12 @@ async function undoJob(payload) {
       // already put back is recognised from Jira's history and only counted).
       // Fully undone -> refuse a second undo. An undo that left items behind (Jira refused them, or they were changed
       // later) may be tried again: items already back are recognised from history and only counted.
-      const leftBehind = prev && ((prev.refused || []).length + (prev.later || []).length + (prev.stuck || []).length);
+      const leftBehind = prev && ((prev.refused || []).length + (prev.later || []).length + (prev.stuck || []).length + (prev.unreadable || []).length); // v29l: unread = left behind
       // "continue" only when the earlier undo really has work left or is running right now (measured live 2026-12-11:
       // "an undo is in progress" was said about one with nothing left, so "continue" would have done nothing).
       const workLeft = prev && (prev.pos < prev.total || (prev.retry || []).length || (prev.inflight || []).length || (prev.unconfirmed || []).length || (prev.leaseUntil || 0) > Date.now());
-      if (prev && !workLeft && !leftBehind && prev.status !== 'planned') return { cannotUndo: `That job was already undone (plan ${src.undoPlanId}).` };
-      if (prev && workLeft && prev.status !== 'planned') return { ask: `That job already has an undo in progress (plan ${src.undoPlanId}). Say "continue plan ${src.undoPlanId}".` };
+      if (prev && !workLeft && !leftBehind && prev.status !== 'planned') return { cannotUndo: 'That job was already undone.', undoPlanId: src.undoPlanId };
+      if (prev && workLeft && prev.status !== 'planned') return { ask: 'That job already has an undo in progress. Continue that undo in the chat where it started - its answer there holds the plan to continue.', undoInProgress: true }; // v29d: the stored id is the short one (its key lives only in that chat)
     }
     // Undo planning changes the source job (its tasks' progress, its undoPlanId): hold the source job's lock while doing it,
     // so a status check at the same moment cannot save a stale copy over it (review round 2, #5).
@@ -2522,7 +2560,12 @@ async function undoJob(payload) {
       await savePlan(rand, plan);
       try {
       const items = await resolveRefs(refsBatch);
-      plan.notOurs += refsBatch.length - items.length; // no longer visible: nothing we can put back
+      { // v29j: an item that can no longer be read (deleted, or no longer visible to you) is NOT "not changed by the job":
+        // it is named as unread, so the undo never reads as complete for it.
+        const seenRefs = new Set(items.flatMap((x) => [String(x.id), String(x.key)]));
+        const unread = refsBatch.map(String).filter((ref) => !seenRefs.has(ref));
+        if (unread.length) plan.unreadable = [...new Set([...(plan.unreadable || []), ...unread])].slice(0, 5000);
+      }
       if (LIST_UNDO[plan.sourceKind]) {
         const rs = await Promise.all(items.map((x) => LIST_UNDO[plan.sourceKind](src, x.id, me).catch(() => ({ result: 'retry:network' }))));
         rs.forEach((r, j) => {
@@ -2574,9 +2617,9 @@ async function undoJob(payload) {
     console.log(`[heavy-lifter] undo plan=${rand} source=${plan.sourceKind} pos=${plan.pos}/${plan.total} done=${plan.done} later=${plan.later.length} notOurs=${plan.notOurs} refused=${(plan.refused || []).length} status=${plan.status} ms=${Date.now() - startedAt}`);
   }
   const r = plan.lastReceipt;
-  const leftAlone = (r.changedLater || 0) + (r.refusedByJira || 0) + (r.stuck || 0);
+  const leftAlone = (r.changedLater || 0) + (r.refusedByJira || 0) + (r.stuck || 0) + (r.unreadable || 0);
   const offer = r.changedLater && !plan.force ? ` The ${r.changedLater} changed after the job can still be put back: if the user wants that, call undo-job with fromPlanId ${planId} and putBackChangedLater true - it first shows each one (what it is now and who changed it) and changes nothing until they confirm.` : '';
-  return { planId, ...r, next: (r.finished ? (leftAlone ? `Finished what can be undone: ${leftAlone} item(s) could not be put back (named above).` : 'Finished.') : `More remain. Say "continue plan ${planId}" and I will do the next part.`) + offer };
+  return { planId, ...r, next: (r.finished ? (leftAlone ? `Finished what can be undone: ${leftAlone} item(s) could not be put back (named above).` : 'Finished.') : `More remain. Say "continue" and I will do the next part.`) + offer };
 }
 
 export async function undoJobAction(payload) { return undoJob(payload); }
@@ -2822,7 +2865,7 @@ async function requestPlan(payload) {
   const w = want.toLowerCase();
   let desk = desks.filter((d) => String(d.projectKey).toLowerCase() === w);
   if (!desk.length) desk = desks.filter((d) => String(d.projectName).toLowerCase() === w);
-  if (desk.length !== 1) return { ask: `No service project "${want}". Service projects here: ${desks.slice(0, 25).map((d) => `${d.projectName} (${d.projectKey})`).join(', ')}.` };
+  if (desk.length !== 1) return { ask: desks.length ? `No service project "${want}". Service projects here: ${desks.slice(0, 25).map((d) => `${d.projectName} (${d.projectKey})`).join(', ')}.` : 'This site has no Jira Service Management project you can raise requests in, so I cannot raise service requests here.' };
   const d = desk[0];
   const types = [];
   for (let start = 0, n = 0; n < 10; n++) {
@@ -2855,7 +2898,7 @@ async function requestPlan(payload) {
   await savePlan(rand, { mode: 'request', kind: 'request', deskId: String(d.id), deskName: d.projectName, deskKey: d.projectKey, typeId: String(t.id), typeName: t.name,
     lines, description, total: lines.length, pos: 0, done: 0, refused: [], retry: [], inflight: [], unknown: [], refuseReasons: {}, errors: [], chunks: 0, status: 'planned', createdAt: new Date().toISOString() });
   console.log(`[heavy-lifter] plan=${rand} kind=request n=${lines.length}`);
-  return { plan: `Raise ${lines.length} "${t.name}" request${lines.length === 1 ? '' : 's'} in ${d.projectName} (${d.projectKey}): ${lines.join('; ')}.${description ? ' The same description on each.' : ''} Undo removes them again (archived).`, planId: rand,
+  return { plan: `Raise ${lines.length} "${t.name}" request${lines.length === 1 ? '' : 's'} in ${d.projectName} (${d.projectKey}): ${lines.join('; ')}.${description ? ' The same description on each.' : ''} Undo removes them again (archived).`, undoNote: 'Undo takes the new requests out again by archiving them, which needs a Jira Premium or Enterprise plan and Jira admin rights. It cannot unsend the notifications Jira already sent.', planId: rand,
     next: `To go ahead, confirm and I will run plan ${rand}.` };
 }
 
@@ -2919,7 +2962,7 @@ async function requestReceipt(plan, rand, planId) {
   if (refusedLines.length) line += ` Jira refused ${refusedLines.length} (${why}): ${refusedLines.join(', ').slice(0, 300)}.`;
   if ((plan.unknown || []).length) line += ` For ${(plan.unknown || []).length} Jira's answer was lost, so they may or may not exist - check before raising again: ${(plan.unknown || []).map((i) => `"${plan.lines[i]}"`).join(', ').slice(0, 300)}.`;
   return { receipt: line, finished, raised: raisedNow, refusedByJira: (plan.refused || []).length, unconfirmed: (plan.unknown || []).length,
-    next: finished ? `Finished${(plan.unknown || []).length ? ` - ${(plan.unknown || []).length} could not be confirmed (named above)` : ''}. To undo, ask me to undo plan ${planId || ''}.`.trim() : `More remain. Continue plan ${planId || ''}.`.trim() };
+    next: finished ? `Finished${(plan.unknown || []).length ? ` - ${(plan.unknown || []).length} could not be confirmed (named above)` : ''}. To undo, say "undo that".` : 'More remain. Say "continue" and I will do the next part.' };
 }
 
 // ---------- v14: move work items to another project (Jira's own bulk-move engine, run as the user) ----------
@@ -2940,7 +2983,7 @@ async function whereNow(ids) {
 const inPlaceOf = (now, mv) => mv.ids.filter((id) => now[id] && now[id].project === mv.project && now[id].typeId === mv.typeId);
 
 async function moveItemsPlan(payload) {
-  const jql = String(payload.jql || '').trim().replace(/\s+order\s+by\s+[\s\S]*$/i, '');
+  const jql = String(payload.jql || '').trim().replace(/^[\s\S]*$/, dropOrderBy);
   if (!jql) return { ask: 'Which work items should move? Describe them or give a JQL query.' };
   const bad = jqlProblem(jql);
   if (bad) return bad;
@@ -3040,7 +3083,7 @@ const EXPORT_COLS = ['Key', 'Summary', 'Type', 'Status', 'Assignee', 'Priority',
 const csvCell = (v) => { const s = String(v ?? ''); return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 
 async function exportPlan(payload) {
-  const jql = String(payload.jql || '').trim().replace(/\s+order\s+by\s+[\s\S]*$/i, '');
+  const jql = String(payload.jql || '').trim().replace(/^[\s\S]*$/, dropOrderBy);
   if (!jql) return { ask: 'Which work items should go in the CSV? Describe them or give a JQL query.' };
   const bad = jqlProblem(jql);
   if (bad) return bad;
@@ -3052,9 +3095,13 @@ async function exportPlan(payload) {
   if (!count) return { ask: 'No work items match that - the CSV would be empty.' };
   if (count > EXPORT_CAP || capped) return { tooBig: `${count}${capped ? '+' : ''} items match; I export up to ${EXPORT_CAP} per file. Narrow the query (for example one project or one type) and plan again.` };
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
-  const filename = `heavy-lifter-export-${stamp}.csv`;
-  return objPlan('export-csv', { jql, target, filename, n: count },
-    `Export ${count} work item${count === 1 ? '' : 's'} (${jql.slice(0, 120)}) to a CSV file "${filename}" attached to ${target}. Columns: ${EXPORT_COLS.join(', ')}. Undo deletes the file.`);
+  const filename = `heavy-lifter-export-${stamp}-${randomBytes(3).toString('hex')}.csv`; // v29j: unique per job - two exports in one minute never adopt or delete each other's file
+  // v29d: the approved items are frozen now - the file holds exactly these, whatever matches later.
+  const fr = await collectIds('(' + jql + ') ORDER BY key ASC', EXPORT_CAP);
+  const n = fr.ids.length;
+  if (!n) return { ask: 'No work items match that - the CSV would be empty.' };
+  return objPlan('export-csv', { jql, target, filename, n, ids: fr.ids },
+    `Export ${n} work item${n === 1 ? '' : 's'} (${jql.slice(0, 120)}) to a CSV file "${filename}" attached to ${target}. Columns: ${EXPORT_COLS.join(', ')}. Only these ${n} go in the file, even if more match later. Undo deletes the file.`);
 }
 
 async function runExport(a, plan) {
@@ -3065,15 +3112,33 @@ async function runExport(a, plan) {
   };
   if (plan.unsure || (plan.chunks || 0) > 1) { const ex = await findMine(); if (ex) return objOk({ attachmentId: String(ex.id) }, `Verified in Jira just now: "${a.filename}" (${Math.round(ex.size / 1024)} KB) is attached to ${a.target}.`); }
   const rows = [EXPORT_COLS.join(',')];
-  let token;
-  do {
-    const page = await searchPage('(' + a.jql + ') ORDER BY key ASC', ['summary', 'issuetype', 'status', 'assignee', 'priority', 'labels', 'created', 'updated'], FIELD_PAGE, token);
-    for (const i of page.issues || []) {
-      const f = i.fields || {};
-      rows.push([i.key, f.summary, (f.issuetype || {}).name, (f.status || {}).name, (f.assignee || {}).displayName || 'Unassigned', (f.priority || {}).name, (f.labels || []).join(' '), String(f.created || '').slice(0, 10), String(f.updated || '').slice(0, 10)].map(csvCell).join(','));
+  const EXPORT_FIELDS = ['summary', 'issuetype', 'status', 'assignee', 'priority', 'labels', 'created', 'updated'];
+  const row = (i) => { const f = i.fields || {}; return [i.key, f.summary, (f.issuetype || {}).name, (f.status || {}).name, (f.assignee || {}).displayName || 'Unassigned', (f.priority || {}).name, (f.labels || []).join(' '), String(f.created || '').slice(0, 10), String(f.updated || '').slice(0, 10)].map(csvCell).join(','); };
+  if (Array.isArray(a.ids)) {
+    // v29d: exactly the items approved on the card (frozen when planned), read 200 at a time, then put in key order.
+    // An item that started matching later is not in the file; one deleted (or no longer visible to you) is counted below.
+    const got = [];
+    for (let k = 0; k < a.ids.length; k += 200) {
+      let token;
+      do {
+        const page = await searchPage(`(${a.jql}) AND issue in (${a.ids.slice(k, k + 200).join(',')})`, EXPORT_FIELDS, FIELD_PAGE, token); // v29j: an approved item that left the search is left out (and counted)
+        got.push(...(page.issues || []));
+        token = page.nextPageToken;
+      } while (token);
     }
-    token = page.nextPageToken;
-  } while (token && rows.length <= EXPORT_CAP);
+    const order = (key) => { const m = /^(.*)-(\d+)$/.exec(key || ''); return m ? [m[1], Number(m[2])] : [String(key), 0]; };
+    got.sort((x, y) => { const p = order(x.key), q = order(y.key); return p[0] === q[0] ? p[1] - q[1] : p[0] < q[0] ? -1 : 1; });
+    for (const i of got) rows.push(row(i));
+  } else {
+    // A plan made before v29d has no frozen list: the query as it matches now, as before.
+    let token;
+    do {
+      const page = await searchPage('(' + a.jql + ') ORDER BY key ASC', EXPORT_FIELDS, FIELD_PAGE, token);
+      for (const i of page.issues || []) rows.push(row(i));
+      token = page.nextPageToken;
+    } while (token && rows.length <= EXPORT_CAP);
+  }
+  const missing = Array.isArray(a.ids) ? Math.max(0, a.ids.length - (rows.length - 1)) : 0;
   const csv = rows.join('\r\n') + '\r\n';
   const form = new FormData();
   form.append('file', new Blob([csv], { type: 'text/csv' }), a.filename);
@@ -3082,7 +3147,7 @@ async function runExport(a, plan) {
   const made = ((await up.json().catch(() => [])) || [])[0] || {};
   // Read the item back: the file must be there.
   const ex = await findMine();
-  return ex ? objOk({ attachmentId: String(ex.id || made.id) }, `Verified in Jira just now: "${a.filename}" with ${rows.length - 1} work items (${Math.round(ex.size / 1024)} KB) is attached to ${a.target} - open ${a.target} to download it.`)
+  return ex ? objOk({ attachmentId: String(ex.id || made.id) }, `Verified in Jira just now: "${a.filename}" with ${rows.length - 1} work items (${Math.round(ex.size / 1024)} KB) is attached to ${a.target} - open ${a.target} to download it.${missing ? ` ${missing} of the approved items are not in the file: they no longer match the search, were deleted, or you can no longer open them.` : ''}`)
     : { ok: false, retry: true, maybe: true, result: made.id ? { attachmentId: String(made.id) } : undefined, receipt: `Jira answered that it attached "${a.filename}", but I could not see it on ${a.target} just now. Ask me to continue - I look first, so it is never attached twice.` };
 }
 
@@ -3151,12 +3216,16 @@ async function teamWordPlan(payload) {
     return objPlan('word-retire', { filterId: w.filterId, phrase, meaning: w.meaning },
       `Forget the team word "${phrase}" (it meant: ${w.meaning}). The Jira filter is kept, renamed "${WORD_RETIRED}${phrase}", so undo can bring the word back.`);
   }
-  const meaning = String(payload.meaning || '').trim().replace(/\s+order\s+by\s+[\s\S]*$/i, '');
+  const meaning = String(payload.meaning || '').trim().replace(/^[\s\S]*$/, dropOrderBy);
   if (!meaning) return { ask: `What should "${phrase}" mean? Describe it or give the JQL, for example priority in (Highest, High).` };
   const bad = jqlProblem(meaning);
   if (bad) return bad;
   let count;
-  try { count = (await exactCount(meaning)).count; } catch (e) { return { ask: `Jira does not understand that meaning (${String(e.message || e).replace(/^Jira search failed /, '').slice(0, 160)}). Say it another way.` }; }
+  try { count = (await exactCount(meaning)).count; } catch (e) { // v29d: only a search Jira cannot read is a question about the meaning
+    const s = searchFailure(e); if (!s) throw e;
+    if (s.status !== 400) return friendlySearchError(e); // no permission / Jira busy: say that, never "reword it"
+    return { ask: `Jira does not understand that meaning${s.why ? ` - it said: ${s.why}` : ''}. Say it another way. Nothing was changed.` };
+  }
   const shareWord = String(payload.share || '').trim().toLowerCase();
   const share = /^(everyone|all|team|site)$/.test(shareWord) ? 'everyone' : 'me';
   const who = share === 'everyone' ? 'everyone who can log in to this site' : 'only you';
@@ -3358,13 +3427,13 @@ async function objJob(payload) {
   if (out.ok && (plan.args || {}).source) { const src = await loadPlan((plan.args || {}).source); if (src) { src.undoneBy = rand; await savePlan(planKey((plan.args || {}).source), src); } }
   console.log(`[heavy-lifter] obj plan=${rand} op=${plan.op} ok=${!!out.ok} chunks=${plan.chunks}`);
   return { planId, finished: !!out.ok, ...(!out.ok && !out.retry ? { refused: true } : {}), receipt: out.receipt,
-    next: out.ok ? (OBJ_UNDOABLE[plan.op] ? `Finished. To undo, ask me to undo plan ${planId}.` : 'Finished.') : (out.retry ? `Not done. Say "continue plan ${planId}" to try again - I check Jira first, so nothing is made twice.` : 'Not done - Jira refused (see the receipt). Do not continue this plan.') };
+    next: out.ok ? (OBJ_UNDOABLE[plan.op] ? 'Finished. To undo, say "undo that".' : 'Finished.') : (out.retry ? `Not done. Say "continue" to try again - I check Jira first, so nothing is made twice.` : 'Not done - Jira refused (see the receipt). Do not continue this plan.') };
 }
 
 /** Undo of a one-object job = the opposite job, planned and shown first. */
 async function objUndoPlan(fromId, src) {
   if (src.status !== 'done') return { cannotUndo: 'That job has not finished, so there is nothing to undo yet.' };
-  if (src.undoneBy) return { cannotUndo: `That job was already undone (plan ${src.undoneBy}).` };
+  if (src.undoneBy) return { cannotUndo: 'That job was already undone.', undoPlanId: src.undoneBy };
   const a = src.args || {}, r = src.result || {}, source = planKey(fromId);
   const count = async (jql) => { try { return await approxCount(jql); } catch (e) { return 0; } };
   if (src.op === 'sprint-create') { const n = await count(`sprint = ${r.sprintId}`); return objPlan('sprint-delete', { sprintId: r.sprintId, name: a.name, source }, `Undo: delete sprint "${a.name}"${n ? ` (its ${n} work items go back to the backlog)` : ''}.`); }
@@ -3463,6 +3532,16 @@ const cardKey = (planId) => `card:${planKey(planId)}`;
 // would not.
 const JOB_NAMES = { add: 'Add label', remove: 'Remove label', edit: 'Change a field', status: 'Move to a status', comment: 'Comment', delete: 'Delete permanently', worklog: 'Log work', link: 'Link', watch: 'Watch', text: 'Edit summary/description', create: 'Create work items', undo: 'Undo', archive: 'Delete (archive)', restore: 'Restore removed items', request: 'Raise service requests' };
 const OBJ_NAMES = { 'sprint-create': 'Create sprint', 'sprint-start': 'Start sprint', 'sprint-complete': 'Complete sprint', 'sprint-delete': 'Delete sprint', 'version-create': 'Create release', 'version-release': 'Mark release released', 'version-unrelease': 'Mark release not released', 'version-delete': 'Remove release', 'issues-move': 'Move to another project', 'export-csv': 'Export to CSV', 'attachment-delete': 'Delete an exported file', 'word-save': 'Team word', 'word-retire': 'Forget a team word', 'word-restore': 'Bring back a team word', 'word-delete': 'Remove a team word' };
+// v29: what the changes page says about a job that did not change work items one by one - specific to that job.
+function objNote(op) {
+  const o = String(op || '');
+  if (/^sprint-/.test(o)) return 'This job changed a sprint, not work items one by one. Its answer in the chat says what it did.';
+  if (/^version-/.test(o)) return 'This job changed a release (a fix version), not work items one by one. Its answer in the chat says what it did.';
+  if (o === 'issues-move') return 'This job moved work items to another project with Jira\'s own move. Each item\'s history in Jira records the move, and the job\'s answer in the chat lists the items.';
+  if (o === 'export-csv' || o === 'attachment-delete') return 'This job made or removed an exported file. It did not change any work item.';
+  if (/^word-/.test(o)) return 'This job saved or changed a team word (a saved meaning for a phrase). It did not change any work item.';
+  return 'This job did not change work items one by one. Its answer in the chat says what it did.';
+}
 function jobWhat(p) {
   const a = p.args || {};
   if (p.mode === 'obj') return [OBJ_NAMES[p.op] || p.op, a.name ? `"${a.name}"` : a.phrase ? `"${a.phrase}"` : '', a.moves ? `- ${a.n || ''} work item(s) to ${[...new Set(a.moves.map((m) => m.project))].join(', ')}` : ''].filter(Boolean).join(' ');
@@ -3493,11 +3572,13 @@ export async function listJobs() {
   // Which jobs were undone: an undo that FINISHED names its origin in one of three ways.
   const byId = new Map(plans.map((x) => [x.id, x.p]));
   const undone = new Set();
+  const partly = new Set(); // v29d: undone except items the undo left alone (changed since, refused, stuck)
   for (const { id, p } of plans) {
-    if (p.status === 'done' && p.source) undone.add(planKey(p.source));
+    const leftBy = (u) => ((u.later || []).length + (u.refused || []).length + (u.stuck || []).length + (u.unreadable || []).length) > 0;
+    if (p.status === 'done' && p.source) (leftBy(p) ? partly : undone).add(planKey(p.source));
     if (p.status === 'done' && (p.args || {}).source) undone.add(planKey(p.args.source));
     if (p.undoneBy) undone.add(id);
-    if (p.undoPlanId && (byId.get(p.undoPlanId) || {}).status === 'done') undone.add(id);
+    if (p.undoPlanId && (byId.get(p.undoPlanId) || {}).status === 'done') (leftBy(byId.get(p.undoPlanId)) ? partly : undone).add(id);
   }
   for (const { id, p } of plans) {
     if (!p.chunks) continue; // planned but never accepted: not a job
@@ -3505,10 +3586,11 @@ export async function listJobs() {
     rows.push({
       planId: id,
       what: jobWhat(p),
-      status: p.status === 'done' ? 'Finished' : p.status === 'refused' ? 'Refused by Jira' : 'Not finished',
+      status: p.status === 'done' ? 'Finished' : p.status === 'stopped' && (p.done || 0) > 0 ? 'Stopped part-way' : (p.status === 'refused' || p.status === 'stopped') ? 'Refused by Jira' : 'Not finished',
       when: p.lastAppliedAt || p.firstAppliedAt || Date.parse(p.createdAt || '') || 0,
       result: String(receipt).slice(0, 400),
       undone: undone.has(id),
+      partlyUndone: partly.has(id) && !undone.has(id),
       isUndo: p.mode === 'undo' || !!p.source || !!(p.args || {}).source
     });
   }
@@ -3517,8 +3599,8 @@ export async function listJobs() {
 }
 
 // =====================================================================================
-// v24 THE PAPER TRAIL (owner request, 2026-12-11: a clickable page that shows every change the chat cannot list
-// - in a new tab, everything that was done or undone). A Jira page (Apps -> Heavy Lifter changes) that every run,
+// v24 THE PAPER TRAIL (2026-12-11: a link to every change, for jobs too big to list in the chat, showing what was done
+// or undone). A Jira page (Apps -> Heavy Lifter changes) that every run,
 // continue and status answer links to. For ONE job it lists each work item the job changed: before -> after, read live
 // from Jira's own history AS THE PERSON LOOKING (Jira hides items they cannot open; those are only counted), whether the
 // change was undone and when, and what the item holds now. Nothing new is stored: it reads the id list and time window
@@ -3578,10 +3660,10 @@ export async function jobChanges(payload) {
   const head = {
     job: rand,
     what: jobWhat({ ...p, jql: undefined }),
-    status: p.status === 'done' ? 'Finished' : p.status === 'refused' ? 'Refused by Jira' : 'Not finished',
+    status: p.status === 'done' ? 'Finished' : p.status === 'stopped' && (p.done || 0) > 0 ? 'Stopped part-way' : (p.status === 'refused' || p.status === 'stopped') ? 'Refused by Jira' : 'Not finished',
     ranFrom: p.firstAppliedAt || null, ranTo: p.lastAppliedAt || p.firstAppliedAt || null
   };
-  if (kind === 'obj') return { ...head, what: OBJ_NAMES[p.op] || 'Sprint or release job', total: 0, rows: [], note: 'This job changed a sprint or a release, not work items one by one. Its answer in the chat says what it did.' };
+  if (kind === 'obj') return { ...head, what: OBJ_NAMES[p.op] || 'Sprint or release job', total: 0, rows: [], note: objNote(p.op) };
 
   // The items: the same list undo uses.
   const refsAll = kind === 'comment' || ['archive', 'restore', 'delete', 'undo'].includes(kind)
@@ -3598,7 +3680,7 @@ export async function jobChanges(payload) {
   const order = (k) => { const m = /^(.*)-(\d+)$/.exec(k || ''); return m ? [m[1], Number(m[2])] : [String(k), 0]; };
   items.sort((a, b) => { const x = order(a.key), y = order(b.key); return x[0] === y[0] ? x[1] - y[1] : x[0] < y[0] ? -1 : 1; });
   const refusedHere = (refs.length ? refs.filter((r) => refusedSet.has(String(r))).length : 0);
-  const page = { ...head, total: refsAllRaw.length, from, next: from + TRAIL_PAGE < refsAll.length ? from + TRAIL_PAGE : null, hidden: Math.max(0, hidden - refusedHere),
+  const page = { ...head, total: refsAllRaw.length, from, pageSize: TRAIL_PAGE, next: from + TRAIL_PAGE < refsAll.length ? from + TRAIL_PAGE : null, hidden: Math.max(0, hidden - refusedHere),
     ...(refusedSet.size ? { note: `${refusedSet.size} item(s) Jira refused are not listed: the job did not change them.` } : {}) };
 
   // Kinds Jira's field history cannot show: list the items and what happened to each.
@@ -3766,11 +3848,101 @@ export async function readForms(payload) {
   return { issueKey: key, forms: forms.length, read: out.length, ...(forms.length > out.length ? { more: `${forms.length - out.length} more form(s) not read - name the one you want.` } : {}), results: out, method: 'read from Jira\'s forms service (nothing guessed)' };
 }
 
+// v29 (judge polish): a search Jira rejects (a project that does not exist on this site, a misspelt status) used to reach
+// the user as a raw "Jira search failed (400): {...}". Now it comes back as a plain question that gives Jira's own reason
+// and says nothing was changed. Only searchPage's own errors are translated; anything else still fails loudly.
+function searchFailure(e) {
+  const m = /^Jira search failed \((\d+)\): ([\s\S]*)$/.exec(String((e && e.message) || e || ''));
+  if (!m) return null;
+  let why = '';
+  try { const j = JSON.parse(m[2]); why = [...(j.errorMessages || []), ...Object.values(j.errors || {})].join(' '); }
+  catch (x) { why = m[2].replace(/<[^>]*>/g, ' ').replace(/"?(errorMessages|errors|warningMessages)"?\s*:/g, ' ').replace(/[{}\[\]"]/g, ' '); }
+  return { status: Number(m[1]), why: why.replace(/\s+/g, ' ').trim().slice(0, 200) };
+}
+function friendlySearchError(e) {
+  const s = searchFailure(e);
+  if (!s) return null;
+  if (s.status === 400) return { ask: `Jira could not run that search${s.why ? ` - it said: ${s.why}` : ''}. Which project or work item keys do you mean? Nothing was changed.` };
+  if (s.status === 401 || s.status === 403) return { blocked: 'Jira did not let me search as you (no permission for that). Nothing was changed.' };
+  return { retryLater: `Jira's search did not answer just now (error ${s.status}). Nothing was changed - ask again in a moment.` };
+}
+// v29h (measured live 2026-12-12 on the demo site; design attacked by Codex, research/codex-v29g-review.md): Jira's search
+// answers 200 and NO items for a name that does not exist - an unknown project, status, sprint, component, fix version,
+// priority or work type - instead of an error (only a JQL syntax error is a 400). So "0 work items" could mean "that
+// project is misspelt", and "project = FAC OR project = ZZQX" quietly counts FAC alone. Every query the user gives is
+// therefore checked with Jira's strict JQL check (POST /rest/api/3/jql/parse?validation=strict, as the user) BEFORE it
+// is counted, listed or planned - whatever the answer would be. Three outcomes, never mixed up:
+//   ok          - Jira knows every name in it;
+//   bad         - Jira names what it does not know (or what this person cannot see - Jira words both the same way);
+//   unavailable - the check itself did not answer properly: the answer still comes, but says it was not checked.
+const CHECK_MS = 4000;
+async function checkJql(jql) {
+  let res, body = null;
+  // v29j/v29l: the check - the request AND reading its answer - gets at most CHECK_MS, so a slow check cannot push
+  // planning past Rovo's ~20 s window.
+  try {
+    const got = await Promise.race([
+      (async () => { const r = await api.asUser().requestJira(route`/rest/api/3/jql/parse?validation=strict`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ queries: [String(jql)] }) }); return { r, j: r.ok ? await r.json().catch(() => null) : null }; })(),
+      new Promise((done) => setTimeout(() => done(null), CHECK_MS))
+    ]);
+    if (!got) return { state: 'unavailable' };
+    res = got.r; body = got.j;
+  } catch (e) { return { state: 'unavailable' }; }
+  if (!res.ok) return { state: 'unavailable' };
+  let one = null;
+  try { one = ((body || {}).queries || [])[0] || null; } catch (e) { one = null; }
+  if (!one || typeof one !== 'object') return { state: 'unavailable' };
+  if (Array.isArray(one.errors) && one.errors.length) return { state: 'bad', why: one.errors.join(' ').replace(/\s+/g, ' ').trim().slice(0, 300) };
+  if (one.structure || Array.isArray(one.errors)) return { state: 'ok' };
+  return { state: 'unavailable' };
+}
+// Where a user's query arrives: the items to work on, the items to copy, a team word's meaning.
+const QUERY_KEYS = ['jql', 'copyFrom', 'meaning'];
+const UNCHECKED_NOTE = 'Jira could not check this query just now, so a misspelt project or other name would not have been caught. If a name may be wrong, ask again in a moment.';
+/** The user's own queries, checked with Jira (the full text, ORDER BY and all - the check accepts it). */
+async function queryProblem(payload) {
+  let unchecked = false;
+  for (const k of QUERY_KEYS) {
+    const v = String((payload || {})[k] || '').trim();
+    if (!v || (k !== 'meaning' && jqlProblem(v))) continue; // unbalanced brackets: the action itself says so
+    const c = await checkJql(v);
+    if (c.state === 'bad') {
+      if (k === 'meaning') return { ask: `Jira does not understand that meaning - it said: ${c.why} Say it another way. Nothing was changed.` };
+      return { ask: `Jira says: ${c.why} (Either it does not exist, or you cannot see it.) Which project or work item keys do you mean? Nothing was changed.` };
+    }
+    if (c.state === 'unavailable') unchecked = true;
+  }
+  return unchecked ? { unchecked: true } : null;
+}
+/** Wraps a read-only action so a rejected search becomes a plain question instead of an error. */
+function friendly(fn) {
+  return async (payload, context) => {
+    try {
+      const pre = await queryProblem(payload); // v29h: the query is checked with Jira before it is counted or listed
+      if (pre && pre.ask) return pre;
+      const r = await fn(payload || {}, context);
+      return pre && pre.unchecked && r && typeof r === 'object' ? { ...r, queryCheck: UNCHECKED_NOTE } : r;
+    }
+    catch (e) { const f = friendlySearchError(e); if (f) return f; throw e; } // v29 reads: a search Jira rejects is a question
+  };
+}
+export const countWorkItems = friendly(countWorkItemsRaw);
+export const aggregateField = friendly(aggregateFieldRaw);
+export const listWorkItems = friendly(listWorkItemsRaw);
+export const backlogCleanup = friendly(backlogCleanupRaw);
+
 function planOnly(fn) {
   return async (payload, context) => {
     console.log(`[heavy-lifter] plan-call inputs=${Object.keys(payload || {}).filter((k) => (payload || {})[k] !== undefined && (payload || {})[k] !== '').sort().join(',')} dryRunSent=${(payload || {}).dryRun ?? '-'}`);
-    const fresh = { k: randomBytes(32) };
-    let r = await planKeyStore.run(fresh, () => fn({ ...(payload || {}), dryRun: 'true', planId: undefined }, context));
+    const t0 = Date.now(); // v29l: one planning clock - the optional lock scan must be done by t0 + PLAN_SCAN_MS
+    const pre = await queryProblem(payload); // v29h: a query naming something Jira does not have is asked about before any plan
+    if (pre && pre.ask) return pre;
+    // v29j: a change is planned only on a query Jira has checked - if the check could not answer, nothing is planned.
+    if (pre && pre.unchecked) return { retryLater: 'Jira could not check this query just now, so I have not planned the change (nothing was changed). Ask again in a moment.' };
+    const fresh = { k: randomBytes(32), deadline: t0 + PLAN_SCAN_MS };
+    let r;
+    try { r = await planKeyStore.run(fresh, () => fn({ ...(payload || {}), dryRun: 'true', planId: undefined }, context)); }
+    catch (e) { const f = friendlySearchError(e); if (f) return f; throw e; } // v29 plans: a search Jira rejects is a question
     if (!r || typeof r !== 'object' || !r.planId) return r;
     const sealedId = await sealNewPlan(r.planId, fresh.k); // v22: the plan's words are sealed under a key only this planId carries
     if (!sealedId) return { blocked: 'Nothing was planned: that plan is too big to store safely. Split the job into smaller ones.' };
@@ -4047,7 +4219,7 @@ export async function bulkCreate(payload, context) {
     // Not copied (and the plan says so): description, comments, attachments, links, assignee.
     let copied = null;
     if (String(payload.copyFrom || '').trim() && !String(payload.items || '').trim()) {
-      const cq = String(payload.copyFrom).trim().replace(/\s+order\s+by\s+[\s\S]*$/i, '');
+      const cq = String(payload.copyFrom).trim().replace(/^[\s\S]*$/, dropOrderBy);
       const badQ = jqlProblem(cq);
       if (badQ) return badQ;
       const src = [];
@@ -4120,6 +4292,8 @@ export async function bulkCreate(payload, context) {
       else if (seen.has(k) && String(payload.createDuplicates || '').toLowerCase() !== 'true') { dupSkip.push(i); dupNames.push(`"${p.summary.slice(0, 40)}" is listed twice`); }
       seen.add(k);
     });
+    // v29d: every line already exists -> nothing to create: no plan and no Accept card for "Create 0".
+    if (parsed.length && dupSkip.length === parsed.length) return { nothingToDo: `All ${parsed.length} already exist, so there is nothing to create: ${dupNames.slice(0, 5).join('; ')}. Nothing was planned and nothing changed. To create them anyway, ask again and say to create duplicates.`, next: 'Tell the user they already exist; plan again with createDuplicates true only if they ask.' };
     const rand = randomBytes(8).toString('hex');
     // People named in the list (Assignee = Dana ...) are replaced by @0, @1... in storage; the names travel only inside the
     // planId the chat carries, never in Forge storage (2026-12-11 review F8: names sat in storage for 30 days).
@@ -4139,6 +4313,7 @@ export async function bulkCreate(payload, context) {
       plan: `${copied ? `Copying ${copied.n} work item${copied.n === 1 ? '' : 's'} (${copied.keys.slice(0, 5).join(', ')}${copied.n > 5 ? ' ...' : ''}): summary, priority, labels, due date${copied.attN ? ` and ${copied.attN} attachment${copied.attN === 1 ? '' : 's'}` : ''}${copied.attSkipped ? ` (${copied.attSkipped} attachment${copied.attSkipped === 1 ? '' : 's'} over 5 MB or past 50 left out)` : ''} - not descriptions, comments, links or assignees. ` : ''}Create ${lines.length - dupSkip.length} new ${type.name}${lines.length - dupSkip.length === 1 ? '' : 's'} in ${projectKey}${Object.keys(shared).length ? `, each with ${Object.entries(shared).map(([k, v]) => `${k} = ${v}`).join('; ')}` : ''}:\n${sample.join('\n')}${lines.length - dupSkip.length > 10 ? `\n...and ${lines.length - dupSkip.length - 10} more.` : ''}`,
       ...(dupSkip.length ? { alreadyExist: `${dupSkip.length} already exist and will NOT be created again: ${dupNames.slice(0, 5).join('; ')}. To create them anyway, plan again with createDuplicates true.` } : {}),
       ...(dupe.unchecked ? { note: `${dupe.unchecked} names could not be checked for duplicates.` } : {}),
+      undoNote: 'Undo takes the new items out again by archiving them, which needs a Jira Premium or Enterprise plan and Jira admin rights. Without those, undo cannot remove them.',
       planId: fullId, next: `To go ahead, confirm and I will start it with dryRun false and planId ${fullId} (copy it exactly).`
     };
   }
@@ -4254,7 +4429,7 @@ export async function bulkCreate(payload, context) {
     console.log(`[heavy-lifter] create plan=${rand} n=${plan.chunks} pos=${plan.pos}/${plan.total} done=${plan.done} refused=${(plan.refused || []).length} retry=${(plan.retry || []).length} inflight=${(plan.inflight || []).length} status=${plan.status} ms=${Date.now() - startedAt}`);
   }
   const r = plan.lastReceipt;
-  return { planId, ...r, next: r.finished ? `Finished. To undo, ask me to undo plan ${planId} (it removes exactly these new items).` : `More remain. Say "continue plan ${planId}" and I will do the next part.` };
+  return { planId, ...r, next: r.finished ? 'Finished. To undo, say "undo that" (it removes exactly these new items, by archiving them).' : `More remain. Say "continue" and I will do the next part.` };
 }
 
 // For the offline tests only (the lock race in suite AK): not an action, not in the manifest.

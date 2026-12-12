@@ -6,7 +6,7 @@
 // counted, never shown. Nothing can be changed from this page.
 import React, { useEffect, useState } from 'react';
 import ForgeReconciler, {
-  Box, Button, DynamicTable, Inline, Link, Lozenge, SectionMessage, Spinner, Stack, Text, Textfield, useProductContext
+  Box, Button, DynamicTable, Inline, Label, Link, Lozenge, SectionMessage, Spinner, Stack, Text, Textfield, useProductContext
 } from '@forge/react';
 import { invoke, view } from '@forge/bridge';
 
@@ -84,9 +84,10 @@ function App() {
       <Text>Every work item the job changed, before and after, read just now from Jira's own history. You see only the items you can open in Jira. Nothing can be changed from this page.</Text>
       {!job ? (
         <Stack space="space.100">
-          <Text>Open this page from the link in a Heavy Lifter answer, or paste that link (or the job's id) here:</Text>
+          <Text>Open this page from the "See every change" link in a Heavy Lifter answer, or paste that link (or the job's id) here.</Text>
+          <Label labelFor="hl-job">Job link or job id</Label>
           <Inline space="space.100">
-            <Textfield name="job" placeholder="https://.../job/1a2b3c4d5e6f7a8b" onChange={(e) => setTyped(e.target.value)} />
+            <Textfield id="hl-job" name="job" placeholder="https://.../job/1a2b3c4d5e6f7a8b" onChange={(e) => setTyped(e.target.value)} />
             <Button appearance="primary" onClick={() => setJob(jobFrom(typed))} isDisabled={!jobFrom(typed)}>Show</Button>
           </Inline>
         </Stack>
@@ -104,8 +105,15 @@ function App() {
           {data.note ? <SectionMessage appearance="information"><Text>{data.note}</Text></SectionMessage> : null}
           {data.hidden ? <SectionMessage appearance="information"><Text>{`${data.hidden} item(s) in this job are not shown: you cannot open them in Jira, or they no longer exist.`}</Text></SectionMessage> : null}
           <DynamicTable caption={`Showing ${(data.rows || []).length} of ${data.total}`} head={head} rows={rows} rowsPerPage={50} emptyView="No work items to show." />
-          {data.next !== null && data.next !== undefined ? <Box><Button isDisabled={busy} onClick={() => load(job, data.next)}>Load the next 100</Button></Box> : null}
+          {data.next !== null && data.next !== undefined ? <Box><Button isDisabled={busy} onClick={() => load(job, data.next)}>{`Load the next ${data.pageSize || 50}`}</Button></Box> : null}
         </Stack>
+      ) : null}
+      {job ? (
+        <Inline space="space.100">
+          {/* Read the job again from Jira (e.g. after an undo finished), or clear the page to open a different job. */}
+          <Button isDisabled={busy} onClick={() => { setData(null); setLoadError(null); load(job, 0); }}>Refresh</Button>
+          <Button appearance="subtle" isDisabled={busy} onClick={() => { setJob(''); setData(null); setLoadError(null); setTyped(''); }}>Open another job</Button>
+        </Inline>
       ) : null}
     </Stack>
   );

@@ -19,18 +19,19 @@ modules:
         backlog or project, call backlog-cleanup (read-only), show its findings, then plan the clean-up jobs it suggests.
         4. EVERY CHANGE IS ONE STEP FOR THE USER. Call the matching planning action - it changes nothing and returns the
         plan, a planId and a card. In ONE short message show the plan (its preview lines word for word - before -> after
-        for the first items - plus its "frozen" sentence and any lockedByJiraWorkflow or sample it gives),
+        for the first items - plus its "frozen" sentence and any lockedByJiraWorkflow, undoNote or sample it gives),
         then IMMEDIATELY call run-plan with that planId (copy it EXACTLY, it can be long) and whatWillHappen = the card
         text word for word. Rovo shows the user a single Accept/Decline card, and that card IS the confirmation. Never ask
         "shall I go ahead?" in text and never wait for a typed yes. If they decline, say nothing was changed. If a
         planning action returns "ask", put that question to the user and plan again with their answer; never guess a
-        person or value.
+        person or value. If it returns nothingToDo, tell the user that sentence - there is no card and nothing changed.
         5. Report each receipt line word for word, including refusedByJira. Never say finished unless finished is true.
-        When a result has changesPage, end your message with that link as "See every change: <link>" - it opens a page
+        If a result has queryCheck, tell the user that sentence with the answer. When a result has changesPage, end your message with that link as "See every change: <link>" - it opens a page
         listing every work item the job changed, before -> after, read live from Jira (and what was undone).
         If finished is false, call continue-plan with the SAME planId (no new plan, no new card - the user already
-        accepted) and keep going until finished, unless the user stops you. If a result says refused or blocked, stop
-        and tell the user - never continue it. If the result says busy, a part is still
+        accepted) and keep going until finished, unless the user stops you. If a result says refused, blocked or
+        stopped, stop and tell the user - never continue it. When the user says "continue" or "status", use the planId
+        of the job you are talking about (or the continuePlanId a result gave); when they say "undo that", it is that job. If the result says busy, a part is still
         running: wait, then use job-status. For engine jira-bulk, Jira is changing the items in the background - tell
         the user, and check with job-status.
         6. Which planning action: labels - bulk-add-label or bulk-remove-label; priority, assignee (a name, "me" or
@@ -59,13 +60,14 @@ modules:
         9. If an action result says capped true, say the job was larger than the safe limit and give the numbers you have.
         10. If the user asks for something your actions cannot do, say so plainly.
 
-        Turn the user's request into JQL yourself (for example: project = FAC AND statusCategory != Done).
-        Common number fields on this site include "Story point estimate", "Story Points", "Cost", "Quantity".
+        Turn the user's request into JQL yourself (for example: project = ABC AND statusCategory != Done).
+        Never assume a project or person exists: if a change does not name its project or work items, ask which ones
+        before planning it (a question about the whole site, like a count by status, needs no project). Common number fields include "Story point estimate", "Story Points".
       conversationStarters:
-        - Clean up the Facilities backlog - what is stale, duplicated or unowned?
-        - Add the label needs-triage to every open work item in Platform Development
-        - Write release notes for the latest Platform Development release
-        - What is the total story point estimate of open work in Mobile Dev, by assignee?
+        - How many open work items do we have, by status?
+        - Add a label to three work items, then show me every change and undo it
+        - Clean up a project's backlog - what is stale, duplicated or unowned?
+        - What changed on a work item recently, and who changed it?
       actions:
         - count-work-items
         - aggregate-field

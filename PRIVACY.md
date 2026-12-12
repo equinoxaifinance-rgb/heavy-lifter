@@ -1,6 +1,6 @@
 # Heavy Lifter — Privacy Policy
 
-*Draft for review. Last updated: 12 December 2026.*
+*Last updated: 12 December 2026.*
 
 Heavy Lifter is a Rovo agent for Jira, with a companion agent for Confluence. Both run on Atlassian Forge, inside
 Atlassian's own cloud. This policy says what they do with your data.
@@ -11,12 +11,15 @@ text files, only when you ask it to read one), the forms on a work item, your sa
 in the Confluence companion, the pages your search finds. It sees exactly what you can see, and nothing more.
 
 ## What Heavy Lifter changes
-It changes nothing until you have seen a plan and accepted it on Rovo's Accept card. Every change is made **as you**, so
+It changes nothing until you have seen a plan and accepted it: on Rovo's Accept card, or, for Jira admins, with the Undo
+button on the "Heavy Lifter jobs" page, which also shows its plan first. Every change is made **as you**, so
 Jira and Confluence apply your own permissions to each edit. The jobs it can run: labels, fields, statuses, comments,
 work logged, links, watchers, summaries and descriptions, creating and copying work items (with their attachments),
 moving work items to another project, archiving and restoring work items, sprints, releases, service requests, a CSV
 export attached to a work item, team words (saved filters you own), and in Confluence: page labels, find and replace in
-page text, and creating pages. Each job can be undone.
+page text, and creating pages. Most jobs can be undone from Jira's or Confluence's own history. A permanent delete, and
+starting or completing a sprint, cannot. Undo of created or copied work items, and of raised service requests, archives
+them, which Jira allows only on plans and for users that can archive; it cannot unsend notifications Jira already sent.
 
 ## What Heavy Lifter stores
 For each job it keeps a plan record in Forge storage, which belongs to your site's installation. Plan records are
@@ -54,8 +57,9 @@ nothing about the job. The link carries only the job's short ID, never the key t
 show the job's query or text. The page stores nothing.
 
 ## What leaves Atlassian
-Nothing. Heavy Lifter does not call any service outside Atlassian. It does not send your data to the app's developer or to
-any third party.
+The app itself sends nothing outside Atlassian: it only calls Jira and Confluence on your own site, through Forge, and it
+never sends your data to the app's developer or to any third party. Your conversation with Rovo is handled by Atlassian,
+under Rovo's own terms and your organization's AI settings; that part is Atlassian's, not this app's.
 
 ## Logs
 Forge keeps operational logs: counts, timings, the first part of plan IDs, and which inputs an action received (their

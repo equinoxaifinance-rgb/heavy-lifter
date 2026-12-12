@@ -107,7 +107,8 @@ function makeConf(cfg = {}) {
       if (method === 'DELETE' && cfg.delete503 > 0) { cfg.delete503--; return no(503, 'unavailable'); }
       if (method === 'DELETE') { p.status = 'trashed'; log.deletes++; return { ok: true, status: 204, json: async () => ({}) }; }
     }
-    if (pth === '/wiki/api/v2/spaces') return ok({ results: spaces.filter((s) => s.key === q.get('keys')) });
+    // v8: a key filters (no match = an empty list, like live Confluence); no key lists them. cfg.spacesDown fails the lookup.
+    if (pth === '/wiki/api/v2/spaces') { if (cfg.spacesDown) return no(cfg.spacesDown, 'unavailable'); return ok({ results: q.get('keys') ? spaces.filter((s) => s.key === q.get('keys')) : spaces.map((s) => ({ ...s, name: s.name || s.key })) }); }
     if (pth === '/wiki/api/v2/pages' && method === 'GET') return ok({ results: [...pages.values()].filter((p) => p.status === 'current' && p.spaceId === q.get('space-id') && p.title === q.get('title')).map((p) => view(p)) });
     if (pth === '/wiki/api/v2/pages' && method === 'POST') {
       if (cfg.create429 > 0) { cfg.create429--; return no(429, 'rate limited'); }
@@ -404,6 +405,40 @@ async function suite(modulePath) {
       check('C31 no label request starts after 18.5 s; the page is looked at again next call', starts.every((t) => t <= 18500) && f31.finished === false, S({ starts, f31 }));
     } finally { Date.now = origNow; }
   }
+
+  // C32 (v7 judge polish) a status check replays the saved receipt with WHEN it was read, never "just now".
+  // CONTROL: known-good = the real code (receipt says "at <time> UTC"); known-bad = 'status-says-just-now' below must FAIL C32.
+  e = await env(modulePath, { pages: [{ id: '1', title: 'One', labels: [] }] });
+  const c32 = await e.h.planLabels({ cql: 'space = HR', label: 'asof' });
+  const f32 = await go(e, c32);
+  const s32 = await e.h.jobStatus({ planId: c32.planId });
+  check('C32 a status check says when the receipt was read, not "just now"', /in Confluence just now/.test(f32.receipt || '') && !/just now/.test(s32.receipt || '') && / in Confluence at \d{4}-\d\d-\d\d \d\d:\d\d UTC/.test(s32.receipt || '') && !!s32.receiptAsOf, S({ f32: f32.receipt, s32 }));
+
+  // C33 (v8, live finding 2026-12-12): Confluence answers 200 + no pages for a space key that does not exist. Every key a
+  // query names is looked up first - alone or inside an OR; a real space still gets its count; a failed lookup is said.
+  // CONTROL: known-good = 'space = HR' counted with no note; known-bad = 'space-unchecked' and 'space-outage-as-found' must FAIL C33.
+  e = await env(modulePath, { pages: [{ id: '1', title: 'One', labels: [] }, { id: '2', title: 'Two', labels: [] }] });
+  const z33 = await e.h.countPages({ cql: 'space = ZZQX' });
+  const o33 = await e.h.countPages({ cql: 'space = HR OR space = ZZQX' });
+  const p33 = await e.h.planLabels({ cql: 'space = ZZQX', label: 'x33' });
+  const g33 = await e.h.countPages({ cql: 'space = HR' });
+  e.c.cfg.spacesDown = 503;
+  const d33 = await e.h.countPages({ cql: 'space = HR' });
+  delete e.c.cfg.spacesDown;
+  check('C33 an unknown space key is named (alone, in an OR, and when planning), a real one is counted, a failed lookup is said',
+    /no space with the key "ZZQX"/.test(String(z33)) && /HR \(HR\)/.test(String(z33)) && /ZZQX/.test(String(o33)) && /ZZQX/.test(String((p33 && p33.ask) || '')) && !(p33 && p33.planId)
+      && g33.count === 2 && !g33.queryCheck && d33.count === 2 && /could not check the space key/.test(d33.queryCheck || ''), S({ z33, o33, p33, g33, d33 }));
+
+  // C34 (v8b, Codex final review #2/#5): text that merely mentions "space = X" is not a space clause (count and replace),
+  // and a label plan stops when the space lookup itself fails. CONTROL: 'space-in-text' and 'plan-on-unchecked-space' must FAIL C34.
+  e = await env(modulePath, { pages: [{ id: '1', title: 'One', labels: [] }] });
+  const t34 = await e.h.countPages({ cql: 'space = HR AND text ~ "space = ZZQX"' });
+  const r34 = await e.h.planReplace({ cql: 'space = HR', find: 'space = ZZQX', replace: 'x' });
+  e.c.cfg.spacesDown = 503;
+  const d34 = await e.h.planLabels({ cql: 'space = HR', label: 'x34' });
+  delete e.c.cfg.spacesDown;
+  check('C34 quoted text is never taken for a space clause; a label plan stops when the space lookup fails',
+    !/no space with the key/.test(S(t34)) && !/no space with the key/.test(S(r34)) && /have not planned the change/.test((d34 && d34.retryLater) || '') && !(d34 && d34.planId), S({ t34, r34, d34 }));
   return results;
 }
 
@@ -425,7 +460,7 @@ try {
     ['create-twice-after-lost-answer', [['    if (plan.unsure && plan.unsure.includes(i)) {', '    if (false) {']], 'C8'],
     ['adopt-found-page', [["      if (found) { (plan.unknown ||= []).push({ id: String(found.id), title }); plan.pos++; continue; }", "      if (found) { plan.created.push({ id: String(found.id), i }); plan.pos++; continue; }"]], 'C8'],
     ['no-seal', [['    const sealedId = await sealNewPlan(r.planId, fresh.k);', '    const sealedId = r.planId;'], ["  return s && plan && plan.status === 'planned'", "  return null && s && plan && plan.status === 'planned'"]], 'C9'],
-    ['search-stops-at-first-page', [['    if (!cursor || !(j.results || []).length) return { pages: out, more: false };', '    return { pages: out, more: false };']], 'C10'],
+    ['search-stops-at-first-page', [['    if (!cursor || !(j.results || []).length) return { pages: out, more: false, ...(unchecked ? { unchecked } : {}) };', '    return { pages: out, more: false, ...(unchecked ? { unchecked } : {}) };']], 'C10'],
     ['busy-is-refusal', [["function transient(r) { if (r && (r.status === 429 || r.status >= 500)) {", "function transient(r) { if (false) {"]], 'C11'],
     ['lost-label-forgotten', [['    if (done && plan.inflight === id) {', '    if (false) {']], 'C12'],
     ['cql-unchecked', [['  if (bad) return { error: bad };', '']], 'C13'],
@@ -447,6 +482,11 @@ try {
     ['late-deadline', [["receiptOf(plan, rand, startedAt + 18500)", "receiptOf(plan, rand, startedAt + 21000)"]], 'C29'],
     ['unreadable-ok', [["      if (now.status !== 200) return 'bad';", "      if (now.status !== 200) return 'ok';"]], 'C30'],
     ['labels-past-deadline', [["    if (n && deadline && Date.now() > deadline) throw new Error('time budget used - looking again next call'); // v6\n", ""]], 'C31'],
+    ['space-in-text', [["  const masked = s.replace(", "  const masked = s; const unusedMask = s.replace("]], 'C34'],
+    ['plan-on-unchecked-space', [["  if (s.unchecked) return { retryLater: SPACE_UNCHECKED_PLAN }; // v8b labels", "  if (false) return { retryLater: SPACE_UNCHECKED_PLAN }; // v8b labels"]], 'C34'],
+    ['space-unchecked', [["    if (st === 'missing') return { error:", "    if (false) return { error:"]], 'C33'],
+    ['space-outage-as-found', [["  if (!r.ok) return 'unavailable';", "  if (!r.ok) return 'found';"]], 'C33'],
+    ['status-says-just-now', [["  if (at && typeof last.receipt === 'string') last.receipt = ", "  if (false) last.receipt = "]], 'C32'],
     ['late-seal', [["  return s && plan && plan.status === 'planned'", "  return null && s && plan && plan.status === 'planned'"]], 'C16']
   ];
   for (const c of controls) {

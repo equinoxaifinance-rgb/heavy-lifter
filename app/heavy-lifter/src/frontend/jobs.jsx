@@ -15,7 +15,9 @@ const when = (ms) => (ms ? new Date(ms).toLocaleString() : '');
 // Pause between "continue" calls while Jira finishes a part of the job.
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
-const STATUS_LOOK = { Finished: 'success', 'Not finished': 'inprogress', 'Refused by Jira': 'removed' };
+const STATUS_LOOK = { Finished: 'success', 'Not finished': 'inprogress', 'Refused by Jira': 'removed', 'Stopped part-way': 'moved' };
+// Jobs whose changes can be undone from this page: finished ones, and ones Jira stopped part-way (what they did changed).
+const UNDOABLE = new Set(['Finished', 'Stopped part-way']);
 
 function App() {
   const [data, setData] = useState(null);       // { jobs: [...], total }
@@ -45,7 +47,8 @@ function App() {
     let r = null;
     try {
       r = await invoke('run', { planId: pending.planId, card: pending.card });
-      for (let i = 0; i < 40 && r && r.finished === false && !r.refused && !r.blocked; i++) {
+      // A refused, blocked or stopped job is final: show it at once instead of asking again (v29d).
+      for (let i = 0; i < 40 && r && r.finished === false && !r.refused && !r.blocked && !r.stopped; i++) {
         await pause(r.busy ? 4000 : 800);
         r = await invoke('continue', { planId: pending.planId });
       }
@@ -60,9 +63,9 @@ function App() {
     cells: [
       { key: 'when', content: <Text>{when(j.when)}</Text> },
       { key: 'what', content: <Text>{j.what}</Text> },
-      { key: 'status', content: <Inline space="space.050"><Lozenge appearance={STATUS_LOOK[j.status] || 'default'}>{j.status}</Lozenge>{j.undone ? <Lozenge appearance="moved">Undone</Lozenge> : null}</Inline> },
+      { key: 'status', content: <Inline space="space.050"><Lozenge appearance={STATUS_LOOK[j.status] || 'default'}>{j.status}</Lozenge>{j.undone ? <Lozenge appearance="moved">Undone</Lozenge> : j.partlyUndone ? <Lozenge appearance="moved">Partly undone</Lozenge> : null}</Inline> },
       { key: 'result', content: <Text>{j.result}</Text> },
-      { key: 'undo', content: j.status === 'Finished' && !j.undone && !j.isUndo ? <Button appearance="subtle" isDisabled={busy} onClick={() => planUndo(j)}>Undo</Button> : <Text> </Text> }
+      { key: 'undo', content: UNDOABLE.has(j.status) && !j.undone && !j.isUndo ?<Button appearance="subtle" isDisabled={busy} onClick={() => planUndo(j)}>Undo</Button> : <Text> </Text> }
     ]
   }));
 
@@ -74,11 +77,11 @@ function App() {
       {!data && !loadError ? <Spinner label="Reading jobs" /> : null}
       {data ? (
         <DynamicTable
-          caption={`${data.total} job${data.total === 1 ? '' : 's'}`}
-          head={{ cells: [{ key: 'when', content: 'When' }, { key: 'what', content: 'Job' }, { key: 'status', content: 'Status' }, { key: 'result', content: 'Result (read back from Jira)' }, { key: 'undo', content: '' }] }}
+          caption={(data.jobs || []).length < data.total ? `The latest ${(data.jobs || []).length} of ${data.total} jobs` : `${data.total} job${data.total === 1 ? '' : 's'}`}
+          head={{ cells: [{ key: 'when', content: 'When' }, { key: 'what', content: 'Job' }, { key: 'status', content: 'Status' }, { key: 'result', content: 'Recorded result (read from Jira when the job ran)' }, { key: 'undo', content: '' }] }}
           rows={rows}
           rowsPerPage={20}
-          emptyView="No jobs yet. Ask Heavy Lifter in Rovo chat to do something big."
+          emptyView="No jobs yet. Open Rovo chat, choose Heavy Lifter, and ask it to change a few work items - for example: add the label hl-test to ABC-1, ABC-2 and ABC-3 (use your own keys)."
         />
       ) : null}
       <Box><Button onClick={load} isDisabled={busy}>Refresh</Button></Box>

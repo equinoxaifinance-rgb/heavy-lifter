@@ -2678,7 +2678,7 @@ async function runCodexSuite(modulePath) {
   e = await v7Env(modulePath, { n: 3 });
   const p36 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'x36' }, e.ctx);
   delete globalThis.__HL_PLAN_SCAN_MS;
-  check('CX36 past the planning deadline the lock scan is skipped (no edit-screen checks) and the plan still comes', !!(p36 && p36.planId) && !(e.jira.log.editmeta > 0) && /not all checked in time/.test((p36 && p36.plan) || ''), S({ p36: (p36 && p36.plan) || p36, editmeta: e.jira.log.editmeta }));
+  check('CX36 past the planning deadline the lock scan is skipped (no edit-screen checks) and the plan still comes', !!(p36 && p36.planId) && !(e.jira.log.editmeta > 0) && /not all checked in time/.test((p36 && p36.lockCheck) || '') && /not all checked in time/.test((p36 && p36.card) || ''), S({ p36: (p36 && p36.plan) || p36, editmeta: e.jira.log.editmeta }));
 
   // CX37 v29l: once an item the undo could not read is readable again, the undo can be retried and puts it back.
   // CONTROL: 'unread-not-left-behind' must FAIL CX37.
@@ -2712,6 +2712,20 @@ async function runCodexSuite(modulePath) {
   const u39 = await e.h.planUndoJob({ fromPlanId: p39.planId }, e.ctx);
   const ur39 = u39.planId ? await go(e, u39) : {};
   check('CX39 your own later hand edit is named as changed after the job - never "someone else"', ur39.changedLater === 1 && /changed after the job/.test(ur39.receipt || '') && !/someone else after/.test(ur39.receipt || '') && /FAC-2/.test(ur39.receipt || ''), S({ ur39: ur39.receipt }));
+
+  // CX40 v29p (Codex sign-off review): (a) a job whose only matches are locked groups left out UNCOUNTED says "some",
+  // never "none match"; (b) with a 200-character label the card still carries the lock-check warning.
+  // CONTROL: 'zero-forgets-unknown' and 'card-drops-lockcheck' must FAIL CX40.
+  globalThis.__HL_PLAN_SCAN_MS = 150;
+  e = await v7Env(modulePath, { n: 12, locked: 3 });
+  e.jira.cfg.editmetaDelayMs = 300;
+  const a40 = await e.h.planAddLabel({ jql: 'project = FAC AND status = "Closed"', label: 'x40' }, e.ctx);
+  delete e.jira.cfg.editmetaDelayMs;
+  globalThis.__HL_PLAN_SCAN_MS = 1;
+  e = await v7Env(modulePath, { n: 3 });
+  const b40 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'L'.repeat(200) }, e.ctx);
+  delete globalThis.__HL_PLAN_SCAN_MS;
+  check('CX40 uncounted locked items are "some", never "none"; a long label never pushes the lock warning off the card', !(a40 && a40.planId) && /apart from some that Jira's workflow/.test((a40 && a40.nothingToDo) || '') && !!(b40 && b40.planId) && /not all checked in time/.test((b40 && b40.card) || ''), S({ a40, card: b40 && b40.card }));
 
   // CX2 approved items that left the query are NOT counted as done
   e = await v7Env(modulePath, { n: 6 });
@@ -3129,7 +3143,7 @@ try {
   // Each control breaks ONE bulk safety property; the named test must go red.
   bulkControls = [
     ['emails-on', 'sendBulkNotification: false', 'sendBulkNotification: true', 'B1'],
-    ['lock-line-dropped', '  if (plan.lockedCount) line += ` ${plan.lockedCount} matching items cannot be edited', '  if (false) line += ` ${plan.lockedCount} matching items cannot be edited', 'K3'],
+    ['lock-line-dropped', '  if (plan.lockedCount || plan.lockedUnknown) line += ', '  if (false) line += ', 'K3'],
     ['no-inflight-dedupe-bulk', '.filter((id) => !inFlight.has(id))', '.filter(() => true)', 'D3'],
     ['no-fallback', 'if (Date.now() - startedAt < CHUNK_MS - 1500) { const c = await runChunk(plan, startedAt, inFlight, running > 0); edited = c.edited; confirmedKeys = c.keys; }', '', 'B4'],
     ['receipt-ignores-confirmed', 'verifiedReceipt(plan, startedAt + 17000, confirmedKeys)', 'verifiedReceipt(plan, startedAt + 17000)', 'L3'],
@@ -3375,8 +3389,10 @@ try {
     ['scan-ignores-deadline', [["  const until = Math.min(started + LOCK_SCAN_MS, (planKeyStore.getStore() || {}).deadline || Infinity); // v29l", "  const until = started + LOCK_SCAN_MS; // v29l"]], 'CX36'],
     ['unread-not-left-behind', [["(prev.stuck || []).length + (prev.unreadable || []).length); // v29l: unread = left behind", "(prev.stuck || []).length); // v29l: unread = left behind"]], 'CX37'],
     ['count-past-deadline', [["l.count = Date.now() > until ? null : await approxCount(", "l.count = false ? null : await approxCount("]], 'CX38'],
-    ['scan-skip-silent', [["+ (scan.unchecked ? ' (Jira\\'s edit locks", "+ (false ? ' (Jira\\'s edit locks"]], 'CX36'],
+    ['scan-skip-silent', [["      ...(scan.unchecked ? { lockCheck:", "      ...(false ? { lockCheck:"]], 'CX36'],
     ['later-blames-others', [["changed after the job (by you or someone else), so I left", "changed by someone else after the job, so I left"]], 'CX39'],
+    ['zero-forgets-unknown', [["    const lockedUnknown = scan.locked.some((l) => l.count == null); // v29p", "    const lockedUnknown = false; // v29p"]], 'CX40'],
+    ['card-drops-lockcheck', [["  const W = r.lockCheck ? ", "  const W = false ? "]], 'CX40'],
     ['plan-raw-error', [["catch (e) { const f = friendlySearchError(e); if (f) return f; throw e; } // v29 plans", "catch (e) { throw e; } // v29 plans"]], 'CX19'],
     ['departed-counted-done', [["      head = `Verified in Jira just now: ${Math.max(0,", "      const head2 = `Verified in Jira just now: ${Math.max(0,"]], 'CX2'],
     ['big-left-skipped', [["  if (finished && plan.frozenN) {", "  if (finished && plan.frozenN && plan.frozenN <= 5000) {"]], 'CX3'],

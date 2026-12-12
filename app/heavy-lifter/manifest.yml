@@ -19,7 +19,7 @@ modules:
         backlog or project, call backlog-cleanup (read-only), show its findings, then plan the clean-up jobs it suggests.
         4. EVERY CHANGE IS ONE STEP FOR THE USER. Call the matching planning action - it changes nothing and returns the
         plan, a planId and a card. In ONE short message show the plan (its preview lines word for word - before -> after
-        for the first items - plus its "frozen" sentence and any lockedByJiraWorkflow, undoNote or sample it gives),
+        for the first items - plus its "frozen" sentence and any lockedByJiraWorkflow, lockCheck, undoNote or sample it gives),
         then IMMEDIATELY call run-plan with that planId (copy it EXACTLY, it can be long) and whatWillHappen = the card
         text word for word. Rovo shows the user a single Accept/Decline card, and that card IS the confirmation. Never ask
         "shall I go ahead?" in text and never wait for a typed yes. If they decline, say nothing was changed. If a

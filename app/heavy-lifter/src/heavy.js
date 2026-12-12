@@ -905,7 +905,7 @@ async function verifiedReceipt(plan, deadline = 0, confirmedKeys = []) {
     const why = Object.entries(plan.refuseReasons || {}).map(([k, n]) => `${n} ${REFUSE_WORDS[k] || k}`).join('; ');
     line += ` Jira refused ${refused} of them (${why || 'you are not allowed to edit them, or Jira locks that field on them'}); I left those alone.`;
   }
-  if (plan.lockedCount) line += ` ${plan.lockedCount} matching items cannot be edited in their current workflow status, so they were left out from the start.`;
+  if (plan.lockedCount || plan.lockedUnknown) line += ` ${plan.lockedUnknown ? (plan.lockedCount ? `At least ${plan.lockedCount}` : 'Some') : plan.lockedCount} matching items cannot be edited in their current workflow status, so they were left out from the start.`;
   if ((plan.outsiders || []).length) line += ` ${plan.outsiders.length} work item(s) started matching the query after you approved the plan; they were not in it and were left alone.`;
   if (plan.viaSteps) line += ` ${plan.viaSteps} had no direct step there, so each went through one in-between status of its own workflow.`;
   line += nearestLine(plan);
@@ -1224,12 +1224,14 @@ async function bulkLabel(payload, mode, context, buildDraft = labelDraft) {
     const scan = await findLockedGroups(draft);
     draft.lockedClauses = scan.locked.map((l) => l.clause);
     const lockedCount = scan.locked.reduce((a, l) => a + (l.count || 0), 0);
+    const lockedUnknown = scan.locked.some((l) => l.count == null); // v29p: a group left out uncounted is never 0
+    const lockedSay = lockedUnknown ? (lockedCount ? `at least ${lockedCount}` : 'some') : String(lockedCount);
     // v23: the exact items are frozen NOW - the job will touch only these, whatever matches the query later.
     const fr = await collectIds(needsJql(draft), FREEZE_MAX);
     if (fr.capped) return { ask: `More than ${FREEZE_MAX.toLocaleString('en-US')} work items match. One job takes up to ${FREEZE_MAX.toLocaleString('en-US')} - narrow the query (for example by project, status or created date) and plan again.` };
     const count = fr.ids.length, capped = false;
     // v29: nothing needs this change -> no plan and no Accept card (a card for 0 items asks the user to approve nothing).
-    if (!count) return { nothingToDo: `No work items need this: none match${lockedCount ? ` (apart from ${lockedCount} that Jira's workflow does not allow editing in their current status)` : ''}, or every match is already that way. Nothing was planned and nothing changed.`, next: 'Ask the user which project or work item keys they meant, or try a different search.' };
+    if (!count) return { nothingToDo: `No work items need this: none match${lockedCount || lockedUnknown ? ` (apart from ${lockedSay} that Jira's workflow does not allow editing in their current status)` : ''}, or every match is already that way. Nothing was planned and nothing changed.`, next: 'Ask the user which project or work item keys they meant, or try a different search.' };
     const pfield = (draft.kind || 'labels') === 'sprint' ? (draft.value || {}).field : PREVIEW_FIELD[draft.kind || 'labels'];
     const firstPage = ((await searchPage(needsJql(draft), ['summary', ...(pfield ? [pfield] : [])], 10)).issues || []);
     const sample = firstPage.map((i) => i.key);
@@ -1242,17 +1244,18 @@ async function bulkLabel(payload, mode, context, buildDraft = labelDraft) {
     const salt = randomBytes(12).toString('base64url');
     const newPlanId = person ? `${rand}.${toToken({ a: person.accountId, n: person.displayName, s: salt })}` : rand;
     if (person) draft.storedValue = { fingerprint: fingerprint(salt, person.accountId) };
-    await savePlan(newPlanId, { ...draft, lockedCount, lockedGroups: scan.locked.map((l) => `${l.count == null ? 'some' : l.count} ${l.issuetype} in ${l.status} (${l.project})`), needed: count, skipKeys: [], errors: [], chunks: 0, status: 'planned', createdAt: new Date().toISOString() });
+    await savePlan(newPlanId, { ...draft, lockedCount, ...(lockedUnknown ? { lockedUnknown: true } : {}), lockedGroups: scan.locked.map((l) => `${l.count == null ? 'some' : l.count} ${l.issuetype} in ${l.status} (${l.project})`), needed: count, skipKeys: [], errors: [], chunks: 0, status: 'planned', createdAt: new Date().toISOString() });
     console.log(`[heavy-lifter] plan=${rand} lockScan groups=${scan.groups} locked=${scan.locked.length} lockedItems=${lockedCount} unchecked=${scan.unchecked} ms=${scan.ms}`);
     const label = draft.label;
     return {
-      plan: (!draft.kind ? `${mode === 'add' ? 'Add' : 'Remove'} label "${label}" ${mode === 'add' ? 'to' : 'from'} ${count} work items that still need it`
-        : `${describeChange(draft).doing[0].toUpperCase()}${describeChange(draft).doing.slice(1)} on ${count} work items that still need it`)
-        + (scan.unchecked ? ' (Jira\'s edit locks were not all checked in time: any locked item will be refused and named, never forced.)' : ''), // v29n
+      plan: !draft.kind ? `${mode === 'add' ? 'Add' : 'Remove'} label "${label}" ${mode === 'add' ? 'to' : 'from'} ${count} work items that still need it`
+        : `${describeChange(draft).doing[0].toUpperCase()}${describeChange(draft).doing.slice(1)} on ${count} work items that still need it`,
+      // v29n/v29p: a lock scan cut short is said - in its own field, so the card always keeps it, however long the label.
+      ...(scan.unchecked ? { lockCheck: 'Jira\'s edit locks were not all checked in time: any locked item will be refused and named, never forced.' } : {}),
       ...(draft.kind === 'status' ? { note: 'Status moves follow each item\'s own workflow, one item at a time (Jira\'s bulk engine skips workflow steps that have a screen). Items with no path to that status, or whose step asks for extra fields, are refused and reported - never forced.' } : {}),
       planId: newPlanId, sample, capped, preview,
       frozen: `Only these ${count} items will be touched, even if more match the query later; any of them that changes before the job reaches it is left alone and named.`,
-      ...(lockedCount || scan.locked.some((l) => l.count == null) ? { lockedByJiraWorkflow: `${scan.locked.some((l) => l.count == null) ? 'Some more items' : `${lockedCount} more items`} match, but Jira's workflow does not allow editing them in their current status, so they are left out: ${scan.locked.map((l) => `${l.count == null ? 'some' : l.count} ${l.issuetype} in status ${l.status}`).join('; ')}.` } : {}),
+      ...(lockedCount || scan.locked.some((l) => l.count == null) ? { lockedByJiraWorkflow: `${lockedUnknown ? (lockedCount ? `At least ${lockedCount} more items` : 'Some more items') : `${lockedCount} more items`} match, but Jira's workflow does not allow editing them in their current status, so they are left out: ${scan.locked.map((l) => `${l.count == null ? 'some' : l.count} ${l.issuetype} in status ${l.status}`).join('; ')}.` } : {}),
       next: `To apply, confirm and I will start it with dryRun false and planId ${newPlanId}.`
     };
   }
@@ -3513,7 +3516,10 @@ async function latestComments(key, block, first) {
 // A first line that ends in ":" introduces a list ("Create 3 new Tasks in FAC:" + one line each): keep the list on the card.
 const cardOf = (r) => {
   const ls = String(r.plan || '').split('\n').map((s) => s.trim()).filter(Boolean); const head = ls[0] || ''; const s = head.endsWith(':') ? `${head} ${ls.slice(1).join('; ')}` : head;
-  const base = s.length > 240 ? `${s.slice(0, 237)}...` : s;
+  // v29p: a lock-check warning is never cut off - the plan line gives up room for it instead.
+  const W = r.lockCheck ? ` (${String(r.lockCheck).replace(/\.$/, '')}.)` : '';
+  const room = 240 - W.length;
+  const base = (s.length > room ? `${s.slice(0, room - 3)}...` : s) + W;
   // v24c: the first before -> after lines ride on the card itself (Rovo may skip the plan message; it always shows the card).
   const lines = (Array.isArray(r.preview) ? r.preview : []).slice(0, 3).map((l) => (l.length > 110 ? `${l.slice(0, 107)}...` : l));
   let pv = '';

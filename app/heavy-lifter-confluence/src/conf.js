@@ -381,7 +381,7 @@ async function replacePlan(payload) {
   const rand = newRand();
   await savePlan(rand, { kind: 'replace', cql, find, replace: rep, ids: s.pages.map((p) => p.id), pos: 0, changed: [], noMatch: 0, refused: [], status: 'planned', chunks: 0, createdAt: new Date().toISOString() });
   return {
-    plan: `Replace "${find}" with "${rep}" in the text of up to ${s.pages.length} page${s.pages.length === 1 ? '' : 's'}${s.more ? ` (the first ${PAGE_CAP}; more match)` : ''} (exact, case-sensitive; macros, code blocks and links' targets are not touched). Each page gets a new version, so undo restores the version before.`,
+    plan: `Replace "${find}" with "${rep}" in the text of up to ${s.pages.length} page${s.pages.length === 1 ? '' : 's'}${s.more ? ` (the first ${PAGE_CAP}; more match)` : ''} (exact, case-sensitive; macro settings, code blocks and links' targets are not touched, while text inside panels such as an info box is page text and is replaced). Each page gets a new version, so undo restores the version before.`,
     sample: s.pages.slice(0, 5).map((p) => p.title), planId: rand, capped: !!s.more
   };
 }

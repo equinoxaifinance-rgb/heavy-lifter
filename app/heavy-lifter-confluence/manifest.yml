@@ -105,7 +105,7 @@ modules:
       function: pl-replace-fn
       actionVerb: GET
       description: Plans replacing exact text in the body of every page a CQL query
-        finds (not in macros or code). Changes nothing; returns the plan, a
+        finds (not in macro settings or code blocks; text inside panels is included). Changes nothing; returns the plan, a
         planId and the card text for run-plan.
       inputs:
         cql:

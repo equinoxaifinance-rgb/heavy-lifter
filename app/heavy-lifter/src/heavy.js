@@ -2321,8 +2321,13 @@ function planRevertOutside(src, histories, force = false) {
   if (isRevertTo(src, entries[0].it, before)) return { already: true, before };
   if (!since.length) return { before };
   if (force) return { before };
-  return { skip: 'changed-later', by: since[0].h.author || {} };
+  // v31k4 (Codex round 14): "witnessed" = some other change is at least LATER_WITNESS_MS newer than the newest matching
+  // change. Same-millisecond ties are ordered by Jira's response position, which is not proof of what came later, so an
+  // unwitnessed "changed later" is never treated as final without the run's own re-read.
+  const newestHitMs = toMs(entries[entries.findIndex(hit)].h.created);
+  return { skip: 'changed-later', by: since[0].h.author || {}, witnessed: since.some((x) => toMs(x.h.created) - newestHitMs >= LATER_WITNESS_MS) };
 }
+const LATER_WITNESS_MS = 2000; // the same 2 s band the changes page uses for "(not known)"
 
 /** v30d: is an outside-undo label set back? The window's own adds gone and removes back (any other label may stay); a window
  *  that added and removed nothing on net is back when the set equals where it started. */
@@ -2940,12 +2945,13 @@ async function undoChangesAction(payload) {
   }
   const probe = person ? { ...src, author: person.accountId } : src;
   const targets = [], previewIds = [];
-  let later = 0, already = 0;
+  let later = 0, already = 0, unwitnessed = 0;
+  const laterIds = []; // v31k: named when there is nothing to put back
   for (const id of ids) {
     const p = planRevertOutside(probe, hist[id], false);
     if (p.skip === 'not-changed-by-job') continue;
     targets.push(id);
-    if (p.skip === 'changed-later') later++;
+    if (p.skip === 'changed-later') { later++; if (!p.witnessed) unwitnessed++; if (laterIds.length < 10) laterIds.push(id); }
     else if (p.already) already++;
     else if (previewIds.length < 5) previewIds.push([id, p.before.shown]);
   }
@@ -2953,6 +2959,15 @@ async function undoChangesAction(payload) {
   const keys = new Map((await resolveRefs(previewIds.map(([id]) => id))).map((x) => [String(x.id), x.key]));
   const preview = previewIds.map(([id, shown]) => `${keys.get(id) || id}: ${word} back to ${shown}`);
   const toPut = targets.length - later - already;
+  // v31k (live test 2026-12-13): when every item was changed again since, say so plainly and name them - no plan, no
+  // Accept card that would change nothing. Only for "changed again": that rests on a history entry that EXISTS, and
+  // lagging history can only hide entries, not invent them. "Already back" is NOT terminal here (Codex round 13): lagging
+  // history can make a still-wrong item look back, so those go through the plan, whose run re-reads and confirms.
+  // And every "changed again" needs a time witness (Codex round 14): a same-millisecond tie is not proof of "later".
+  if (!toPut && !already && !unwitnessed) {
+    const lk = laterIds.length ? (await resolveRefs(laterIds)).map((x) => x.key) : [];
+    return { nothingToDo: `Nothing to put back, so nothing was planned or changed. ${later} ${later === 1 ? 'was' : 'were'} changed again since those changes, so ${later === 1 ? 'it is' : 'they are'} left alone${lk.length ? `: ${lk.join(', ')}${later > lk.length ? ', ...' : ''}` : ''}.` };
+  }
   const rand = randomBytes(8).toString('hex');
   for (let n = 0; n * SHARD < targets.length; n++) await saveShard(rand, n, targets.slice(n * SHARD, (n + 1) * SHARD));
   // The person rides in the planId; storage keeps only a one-way fingerprint (no account id, no name).

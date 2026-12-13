@@ -2862,20 +2862,20 @@ async function runCodexSuite(modulePath) {
   const r50 = p50 && p50.planId ? await go(e50, p50) : {};
   check('CX50 an outside status undo with no direct step back leaves the item as it is (no two-step route), writes nothing, and names it', i50.status === 'In Progress' && e50.jira.log.puts.length === posts50 && r50.finished === true && /FAC-1/.test(r50.receipt || '') && (r50.refusedByJira || 0) === 1, S({ st: i50.status, puts: [posts50, e50.jira.log.puts.length], r50: r50.receipt, refused: r50.refusedByJira }));
 
-  // CX51 (Codex #4): Sam added then removed a label on FAC-1 inside the window: it is already back - counted, nothing
-  // written. CONTROL: 'already-after-since' must FAIL CX51.
-  let e51 = await v7Env(modulePath, { n: 2 });
-  setLabels(e51, ['FAC-1'], ['base']);
-  await asSam(e51, async () => { await addL(e51, 'FAC-1', 'bad51'); await remL(e51, 'FAC-1', 'bad51'); });
-  const p51 = await e51.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', until: AGE(e51) }, e51.ctx);
+  // CX51 (Codex #4, v31k): Sam added then removed a label on FAC-1 inside the window (already back: counted, nothing
+  // written to it) and added one on FAC-2 (put back). After the undo, Pat edits FAC-1 and edits it back: the changes page
+  // must NOT credit the undo with Pat's edit. CONTROLS: 'already-after-since', 'row-without-wrote' must FAIL CX51.
+  let e51 = await v7Env(modulePath, { n: 3 });
+  setLabels(e51, ['FAC-1', 'FAC-2'], ['base']);
+  await asSam(e51, async () => { await addL(e51, 'FAC-1', 'bad51'); await remL(e51, 'FAC-1', 'bad51'); await addL(e51, 'FAC-2', 'bad51'); });
+  const p51 = await e51.h.planUndoChanges({ jql: 'key in (FAC-1, FAC-2)', field: 'labels', since: '1h', until: AGE(e51) }, e51.ctx);
   const puts51 = e51.jira.log.puts.length;
   const r51 = p51 && p51.planId ? await go(e51, p51) : {};
-  // v30e (Codex round 2 #5): after the undo (which wrote nothing), Pat edits FAC-1 and edits it back. The changes page must
-  // NOT credit the undo with Pat's edit. CONTROL: 'row-without-wrote' must FAIL CX51.
+  const fac1Writes51 = e51.jira.log.puts.slice(puts51).filter((k) => k === 'FAC-1').length;
   await asSam(e51, async () => { await addL(e51, 'FAC-1', 'manual51'); await remL(e51, 'FAC-1', 'manual51'); }, 'user-4', 'Pat Hand');
   const t51 = p51 && p51.planId ? await e51.h.jobChanges({ job: String(p51.planId).split('.')[0] }) : {};
   const row51 = ((t51 && t51.rows) || []).find((x) => x.key === 'FAC-1') || {};
-  check('CX51 changed and changed back inside the window = already back: counted, nothing written; the changes page never credits the undo with a later hand edit', /1 are already back/.test((p51 && p51.plan) || '') && e51.jira.log.puts.length === puts51 + 2 && labelsOf(e51, 'FAC-1') === 'base' && r51.finished === true && /wrote nothing/.test(String(row51.note || '')) && row51.before === undefined, S({ p51: p51 && (p51.plan || p51.ask || p51.nothingToDo), puts: [puts51, e51.jira.log.puts.length], r51: r51.receipt, row51 }));
+  check('CX51 changed and changed back inside the window = already back: counted, nothing written to it; the changes page never credits the undo with a later hand edit', /1 is already back|1 are already back/.test((p51 && p51.plan) || '') && fac1Writes51 === 0 && labelsOf(e51, 'FAC-1') === 'base' && labelsOf(e51, 'FAC-2') === 'base' && r51.finished === true && /wrote nothing/.test(String(row51.note || '')) && row51.before === undefined, S({ p51: p51 && (p51.plan || p51.ask || p51.nothingToDo), fac1Writes51, r51: r51.receipt, row51 }));
 
   // CX52 (Codex #5): the changes page of an outside undo shows the UNDO's own change (bad52 removed), never Sam's edit made
   // seconds before the undo ran. CONTROL: 'outside-row-generic' must FAIL CX52.
@@ -3286,6 +3286,61 @@ async function runCodexSuite(modulePath) {
   e77.jira.request = real77;
   const id77 = e77.jira.issues.find((i) => i.key === 'FAC-1').id;
   check('CX77 an earlier write of unknown outcome keeps its pending mark through a later ok-but-unconfirmed write and a third write', puts77 >= 3 && labelsOf(e77, 'FAC-1') === 'base' && globalThis.__kvsStore.has(`pend:item:${id77}`), S({ puts77, gets77, r77: r77.receipt, pend: globalThis.__kvsStore.has(`pend:item:${id77}`) }));
+
+  // CX78 (v31k, live test): the only change in the window was overwritten by Pat since. Nothing to put back: a plain
+  // answer naming FAC-1, no plan and nothing stored. CONTROL: 'zero-plan-offered' must FAIL CX78.
+  let e78 = await v7Env(modulePath, { n: 2 });
+  setLabels(e78, ['FAC-1'], ['base']);
+  await asSam(e78, () => addL(e78, 'FAC-1', 'bad78'));
+  const u78 = AGE(e78);
+  await asSam(e78, () => addL(e78, 'FAC-1', 'pat78'), 'user-4', 'Pat Hand');
+  const kv78 = globalThis.__kvsStore.size;
+  const p78 = await e78.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', until: new Date(Date.now() - 60000).toISOString(), person: 'Sam' }, e78.ctx);
+  check('CX78 nothing to put back -> a plain answer naming the item left alone; no plan, no card, nothing stored', !(p78 && p78.planId) && /Nothing to put back/.test(String((p78 && p78.nothingToDo) || '')) && /FAC-1/.test(String((p78 && p78.nothingToDo) || '')) && globalThis.__kvsStore.size === kv78 && u78 === undefined, S({ p78, kv: [kv78, globalThis.__kvsStore.size] }));
+
+  // CX79 (Codex round 13): Sam: +bad, -bad, +bad. The history read during PLANNING lags and misses the last edit, so the
+  // item looks "already back" though bad79 is on it. That must not end in a terminal "nothing to put back": the plan's run
+  // re-reads history and removes bad79. CONTROL: 'already-terminal' must FAIL CX79.
+  let e79 = await v7Env(modulePath, { n: 2 });
+  setLabels(e79, ['FAC-1'], ['base']);
+  await asSam(e79, async () => { await addL(e79, 'FAC-1', 'bad79'); await remL(e79, 'FAC-1', 'bad79'); await addL(e79, 'FAC-1', 'bad79'); });
+  AGE(e79);
+  const it79 = e79.jira.issues.find((i) => i.key === 'FAC-1');
+  it79.history[it79.history.length - 1].lag79 = true;
+  const real79 = e79.jira.request;
+  e79.jira.request = async (p, o, m) => {
+    const r = await real79(p, o, m);
+    if (p.startsWith('/rest/api/3/changelog/bulkfetch')) { const body = await r.json(); for (const l of body.issueChangeLogs || []) l.changeHistories = (l.changeHistories || []).filter((h) => !h.lag79); return { ok: r.ok, status: r.status, json: async () => body, text: async () => JSON.stringify(body) }; }
+    return r;
+  };
+  const p79 = await e79.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', person: 'Sam' }, e79.ctx);
+  e79.jira.request = real79;
+  const r79 = p79 && p79.planId ? await go(e79, p79) : {};
+  check('CX79 lagging history that makes an item look already back does not end in "nothing to put back"; the run removes the bad label', !(p79 && p79.nothingToDo) && !!(p79 && p79.planId) && labelsOf(e79, 'FAC-1') === 'base', S({ p79, r79: r79 && r79.receipt, l: labelsOf(e79, 'FAC-1') }));
+
+  // CX80 (Codex round 14): Pat +bad, Pat -bad, Sam +bad, all in the SAME millisecond. Undo Sam. Whatever order Jira's
+  // history lists those tied entries in, planning must never give a final "nothing to put back" (a tie is not proof that
+  // Pat's change came later); it plans, and the run re-reads. All 6 orders are tried. CONTROL: 'witness-ignored' must FAIL CX80.
+  let e80 = await v7Env(modulePath, { n: 2 });
+  setLabels(e80, ['FAC-1'], ['base']);
+  await asSam(e80, async () => { await addL(e80, 'FAC-1', 'bad80'); await remL(e80, 'FAC-1', 'bad80'); }, 'user-4', 'Pat Hand');
+  await asSam(e80, () => addL(e80, 'FAC-1', 'bad80'));
+  AGE(e80);
+  const it80 = e80.jira.issues.find((i) => i.key === 'FAC-1');
+  const t80 = Number(it80.history[0].created);
+  for (const h of it80.history) h.created = t80;
+  const real80 = e80.jira.request; const out80 = [];
+  for (const perm of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+    e80.jira.request = async (p, o, m) => {
+      const r = await real80(p, o, m);
+      if (p.startsWith('/rest/api/3/changelog/bulkfetch')) { const body = await r.json(); for (const l of body.issueChangeLogs || []) { const hs = l.changeHistories || []; if (hs.length === 3) l.changeHistories = perm.map((i) => hs[i]); } return { ok: r.ok, status: r.status, json: async () => body, text: async () => JSON.stringify(body) }; }
+      return r;
+    };
+    const p80 = await e80.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', person: 'Sam' }, e80.ctx);
+    out80.push({ perm: perm.join(''), planned: !!(p80 && p80.planId), final: !!(p80 && p80.nothingToDo), say: p80 && (p80.nothingToDo || p80.ask) });
+  }
+  e80.jira.request = real80;
+  check('CX80 same-millisecond ties never give a final "nothing to put back"; every order of the tied entries plans', it80.history.length === 3 && out80.length === 6 && out80.every((x) => x.planned && !x.final), S({ out80, n: it80.history.length }));
 
   check('CX47 two Sams -> asked which (both named); no person -> every change in the window put back', !(a47 && a47.planId) && /Sam Other/.test((a47 && a47.ask) || '') && /Sam Lee/.test((a47 && a47.ask) || '') && !!(b47 && b47.planId) && L47('FAC-1') === '' && L47('FAC-2') === '' && rb47.finished === true, S({ a47, b47: b47 && (b47.plan || b47.ask), rb47: rb47.receipt }));
 
@@ -4002,6 +4057,9 @@ try {
     ['wrote-by-key', [["            wroteNow.add(String(x.id)); // v31b", "            wroteNow.add(String(x.key)); // v31b"]], 'CX74'],
     ['no-pend-mark', [["  if (await foreignPending(id, owner)) return null;\n", "\n"], ["  if (await foreignPending(id, owner)) { await Promise.all(taken.map((k) => kvs.delete(k).catch(() => {}))); return null; }\n", "\n"]], 'CX73'],
     ['refusal-clears-pend', [["const settled = freshMaybe.has(id) && (wroteNow.has(id) || refusedNow.has(id));", "const settled = wroteNow.has(id) || refusedNow.has(id);"]], 'CX75'],
+    ['zero-plan-offered', [["  if (!toPut && !already && !unwitnessed) {\n    const lk = laterIds.length", "  if (false) {\n    const lk = laterIds.length"]], 'CX78'],
+    ['already-terminal', [["  if (!toPut && !already && !unwitnessed) {", "  if (!toPut && !unwitnessed) {"]], 'CX79'],
+    ['witness-ignored', [["  if (!toPut && !already && !unwitnessed) {", "  if (!toPut && !already) {"]], 'CX80'],
     ['maybe-cleared-on-wrote', [["plan.wroteMaybe = (plan.wroteMaybe || []).filter((k) => !(wroteNow.has(k) && freshMaybe.has(k)));", "plan.wroteMaybe = (plan.wroteMaybe || []).filter((k) => !plan.wrote.includes(k));"]], 'CX77'],
     ['success-clears-pend', [["const settled = freshMaybe.has(id) && (wroteNow.has(id) || refusedNow.has(id));", "const settled = wroteNow.has(id) || (refusedNow.has(id) && freshMaybe.has(id));"]], 'CX73'],
     ['refused-by-key', [["  if (kind === 'undo' && (p.source || {}).outside) { refusedSet.clear();", "  if (false) { refusedSet.clear();"]], 'CX71'],

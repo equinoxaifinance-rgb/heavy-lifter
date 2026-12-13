@@ -1339,7 +1339,7 @@ async function runNextStepSuite(modulePath) {
   const r7 = await e.h.bulkEditField({ planId: plan.planId, dryRun: 'false' }, e.ctx);
   check('X7 "not allowed" says who CAN do it', /edit rights on that project/.test(r7.receipt || ''), S(r7.receipt));
 
-  // X4 an automation rule keeps putting FAC-7 back: the receipt names it as the cause (an app name is kept; no person is).
+  // X4 an automation rule keeps putting FAC-7 back: the receipt says an app account did it; no name (app or person) is stored.
   e = await v7Env(modulePath, { n: 30 });
   plan = await e.h.bulkEditField({ jql: 'project = FAC', field: 'priority', value: 'Low' }, e.ctx);
   await e.h.bulkEditField({ planId: plan.planId, dryRun: 'false' }, e.ctx);
@@ -1347,7 +1347,7 @@ async function runNextStepSuite(modulePath) {
   ({ up, ur } = await undo(e, plan.planId));
   for (let i = 0; i < 6 && !ur.finished; i++) ur = await e.h.undoJobAction({ planId: up.planId, dryRun: 'false' });
   const store4 = [...globalThis.__kvsStore.values()].join('\n');
-  check('X4 a value an automation keeps resetting: receipt names "Automation for Jira" as the cause; no person stored', ur.finished === true && /FAC-7 was changed back by Automation for Jira \(an app or automation account, not a person/.test(ur.receipt || '') && !/Pat Tester/.test(store4), `ur=${S(ur)}`);
+  check('X4 a value an automation keeps resetting: receipt says an app account is the cause; no name stored (v31k5)', ur.finished === true && /FAC-7 was changed back by an app or automation account \(not a person/.test(ur.receipt || '') && !/Pat Tester/.test(store4) && !/Automation for Jira/.test(store4), `ur=${S(ur)}`);
 
   // X5 someone else (Alice) changed FAC-5 after the job: undo leaves it and OFFERS; the offer previews who/what, and only
   // the confirmed plan overwrites. Alice's name is shown, never stored.
@@ -3816,6 +3816,7 @@ try {
     ['custom-field-unnamed', [['      const name = f.name || id;', '      const name = id;']], 'X3b'],
     ['permission-words-vague', [["- someone with edit rights on that project (or a Jira admin) can',", "',"]], 'X7'],
     ['automation-not-named', [["if ((o.by || {}).accountType === 'app') plan.laterApps", 'if (false) plan.laterApps']], 'X4'],
+    ['app-name-stored', [["[o.x.key]: true };", "[o.x.key]: String(o.by.displayName || '') };"]], 'X4'],
     ['force-ignored', [['  if (force) return { before }; // the user saw who changed it', '  // the user saw who changed it']], 'X5'],
     ['no-nearest', [["  if (!route2) { await noteNearest(plan, key, list, String((plan.value || {}).name || want)); return 'refused:no-path'; }", "  if (!route2) return 'refused:no-path';"]], 'X8'],
     ['retry-dead-end', [["      if (prev && workLeft && prev.status !== 'planned') return", "      if (prev && prev.status !== 'planned') return"]], 'X9'],

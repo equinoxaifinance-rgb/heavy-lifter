@@ -249,7 +249,7 @@ async function backlogCleanupRaw(payload) {
 
   const keyList = (keys) => keys.slice(0, 500).join(', ');
   return {
-    looked: 'Every open work item matching: ' + jql,
+    looked: (capped ? 'The oldest ' + CLEAN_READ_CAP + ' open work items matching: ' : 'Every open work item matching: ') + jql,
     openItemsRead: items.length,
     capped,
     ...(capped ? { cappedNote: 'More than ' + CLEAN_READ_CAP + ' open items match; only the oldest ' + CLEAN_READ_CAP + ' were checked. Ask about a narrower query (one project or type) to check the rest.' } : {}),
@@ -271,7 +271,7 @@ async function backlogCleanupRaw(payload) {
       ...(dupKeys.length ? { jqlForJob: 'key in (' + keyList(dupKeys) + ')' } : {})
     },
     unowned: { count: unowned.length, jqlForJob: scope + ' AND assignee is EMPTY' },
-    method: 'every open item read and compared by code (no sampling); nothing was changed',
+    method: (capped ? 'the oldest ' + CLEAN_READ_CAP + ' open items read' : 'every open item read') + ' and compared by code (no sampling); nothing was changed',
     next: 'Show the findings. If the user wants to act, plan ONE job per kind with the normal planning actions and jqlForJob: archive stale or duplicate items (bulk-delete, not permanent), link a duplicate to its original (bulk-link "duplicates"), assign or label the rest. Every job gets its own card and can be undone.'
   };
 }
@@ -2415,10 +2415,10 @@ async function undoReceipt(plan) {
     ? `Undone: ${plan.done || 0} of ${plan.total} comments from that job are removed (Jira confirmed each one).`
     : ['worklog', 'link', 'watch'].includes(plan.sourceKind)
     ? `Undone: ${plan.done || 0} of ${plan.total} ${{ worklog: 'work logs from that job are removed', link: 'links from that job are removed', watch: 'watch changes from that job are reversed' }[plan.sourceKind]} (Jira confirmed each one).`
-    : `Undone: ${plan.done || 0} of ${plan.total} ${plan.total === 1 ? 'item is' : 'items are'} back to what ${plan.total === 1 ? 'it was' : 'they were'} before ${(plan.source || {}).outside ? 'those changes' : 'the job'} (Jira's own history gave each before-value; I re-read every item after).`;
+    : `Undone: ${plan.done || 0} of ${plan.total} ${plan.total === 1 ? 'item is' : 'items are'} back to what ${plan.total === 1 ? 'it was' : 'they were'} before ${(plan.source || {}).outside ? 'those changes' : 'the job'} (Jira's own history gave each before-value; I re-read every item counted as back).`;
   if (later.length) line += ` ${later.length} ${later.length === 1 ? 'was' : 'were'} changed ${(plan.source || {}).outside ? 'again after those changes' : 'after the job'} (by you or someone else), so I left ${later.length === 1 ? 'it' : 'them'} as ${later.length === 1 ? 'it is' : 'they are'} (${later.slice(0, 5).join(', ')}${later.length > 5 ? ', ...' : ''}).`;
   const apps = Object.entries(plan.laterApps || {});
-  if (apps.length) line += ` ${apps.map(([k]) => k).slice(0, 5).join(', ')} ${apps.length === 1 ? 'was' : 'were'} changed back by ${[...new Set(apps.map(([, n]) => n))].join(', ')} (an app or automation account, not a person; if it is an automation rule, it may change them back again).`;
+  if (apps.length) line += ` ${apps.map(([k]) => k).slice(0, 5).join(', ')} ${apps.length === 1 ? 'was' : 'were'} changed back by an app or automation account (not a person; if it is an automation rule, it may change them back again).`;
   if (notOurs) line += ` ${notOurs} were not changed by that job (nothing to undo).`;
   if ((plan.unreadable || []).length) line += ` ${plan.unreadable.length} could not be read (deleted, or you can no longer open them), so they were not undone.`;
   line += nearestLine(plan);
@@ -2484,7 +2484,7 @@ function laterDetail(src, histories, me) {
   const a = newest.h.author || {};
   return {
     now: newest.it.toString || 'empty',
-    by: a.accountType === 'app' ? `${a.displayName || 'a Jira automation'} (an automation rule)` : (a.displayName || 'someone'),
+    by: a.accountType === 'app' ? `${a.displayName || 'a Jira automation'} (an app or automation account)` : (a.displayName || 'someone'),
     after: mins ? `, ${mins} min after the job` : ', right after the job',
     back: (src.kind || 'labels') === 'labels' ? (src.mode === 'add' ? `remove label "${src.label}"` : `add label "${src.label}" back`)
       : ['component', 'fixversion'].includes(src.kind) ? `${(src.value || {}).op === 'remove' ? 'add' : 'remove'} ${src.kind === 'component' ? 'component' : 'fix version'} "${(src.value || {}).name}" (others stay)` : `back to "${job.it.fromString || 'empty'}"`
@@ -2728,8 +2728,10 @@ async function undoJob(payload) {
         for (const o of results) {
           if (o.skip === 'changed-later') {
             plan.later.push(o.x.key);
-            // An automation app is not a person: its name is kept so the receipt can say what keeps resetting the item.
-            if ((o.by || {}).accountType === 'app') plan.laterApps = { ...(plan.laterApps || {}), [o.x.key]: String(o.by.displayName || 'a Jira automation').slice(0, 60) };
+            // v31k5 (Codex re-standing): only the item key and "an app account did this" are stored - never the app's
+            // display name - so the guide's "stores no names or account ids" stays true. The receipt says "an app or
+            // automation account"; the what-changed answer names the app live, without storing it.
+            if ((o.by || {}).accountType === 'app') plan.laterApps = { ...(plan.laterApps || {}), [o.x.key]: true };
           }
           else if (o.skip) plan.notOurs++;
           else if (o.r === 'ok') {
@@ -2978,7 +2980,7 @@ async function undoChangesAction(payload) {
     total: targets.length, pos: 0, done: 0, later: [], notOurs: 0, refused: [], retry: [], unconfirmed: [], refuseReasons: {}, chunks: 0, status: 'planned', createdAt: new Date().toISOString() });
   const who = person ? `${person.displayName}'s changes` : 'every change to it';
   return {
-    plan: `Put back the ${word} on ${toPut} work item(s) to what each had before ${utcText(since)}, undoing ${who} up to ${utcText(until)}, from Jira's own history.${person ? '' : ` Changed in that time by: ${whoList()}.`}${later ? ` ${later} were changed again since, so they will be left alone and named.` : ''}${already ? ` ${already} are already back.` : ''}`,
+    plan: `Put back the ${word} on ${toPut} work item(s) to what each had before ${person ? `${person.displayName}'s first change there since ${utcText(since)}` : utcText(since)}, undoing ${who} up to ${utcText(until)}, from Jira's own history.${person ? '' : ` Changed in that time by: ${whoList()}.`}${later ? ` ${later} were changed again since, so they will be left alone and named.` : ''}${already ? ` ${already} are already back.` : ''}`,
     planId: newPlanId, preview, sample: preview.map((l) => l.split(':')[0]),
     note: 'This puts back changes made by anyone (not only Heavy Lifter jobs). It is itself not undoable with "undo that" - to reverse it, ask for the change again.',
     next: `To go ahead, confirm and I will start it with dryRun false and planId ${newPlanId}.`

@@ -1,13 +1,15 @@
 # Heavy Lifter — judges' guide
 
-> Updated 2026-12-13. Production: Jira app 4.18.0, Confluence app 2.3.0 (the same code as test builds 6.45.0 and 2.8.0,
+> Updated 2026-12-13. Production: Jira app 4.19.0, Confluence app 2.3.0 (the same code as test builds 6.46.0 and 2.8.0,
 > tested live on our test site). Install: [Heavy Lifter for Jira](https://developer.atlassian.com/console/install/16662823-3fe8-40d8-8412-15f324a04a74?signature=AYABeDGfk2eluTbAr60KqAxKt%2FQAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBLTg%2F8J%2B8rX%2BzgRiSqgFNiAAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDI1lpHXTz%2BI1OY7lAQIBEIA7NW23%2BCuAe6bYc2UOFonJmp8l4AbSnduR7z%2B6CcVI6z%2Ffz2TDaqcte71XnKlr068pnWnBcU0WY%2FWuDewAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgG7emDe7Ij0eOtDNCm%2BxvzkAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMkDl9I0Sq%2BiUNuH1KAgEQgDtLajZI0z2hFtNskedd8sXxTqZZCgRE040atRUExtul9ax%2Bf%2FcitTo6VUPQDzE1SUI%2B1hdSu3ck23l3fwAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAenKu10Tvp290d474KouICIAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAxfVj%2FeCJ4jpjVNryICARCAO1ur5gtRLVLtodqPWzfpTXWz0weknDgiIJ1rZGOT0pdZW3V1OJTeSprQSZliYxWWRlL%2BwlxuE3pGorWZAgAAAAAMAAAQAAAAAAAAAAAAAAAAABdP73K576dHP1KiypUUv5X%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADKuO1b9zIUwccdRUSy%2FkUbcwA7ZIEWJ%2BHBrGn5pMh%2FrFSD%2BycjtgLYMMXasonKAeqSVC8iqTBo1XiNqI7spgz5Xf5g%3D&product=jira) · [Heavy Lifter for Confluence](https://developer.atlassian.com/console/install/c76898c9-071a-4a6f-9f2d-46e1c2cab230?signature=AYABeKIDqO2JdinN7TSwJ2fFHG4AAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBPjRzTK7uzneurKBRBmHMfAAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDGwe2Nkz6PpYkwaTrAIBEIA7paKnJKeaDsJ9kFZPXSjs92B66aqzgF0QM%2BnfuNigUCy1xtgJTh8%2Fbq0xb66M0IxemLaP9lf7iVJy%2FzYAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgHN7ko4wqVSmJmtPlSdPgBwAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMbsaCdpbTCByUXeK8AgEQgDvpMjY%2B3dAeI2di1ZZxBIWojwV41Kcs012dmKMGQNSgBve5tJ52mpWxQnIOQ9308Ie9BPAMo47BllIC9wAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEATerbegHcD8h%2B3EQEDgfBhcAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAxMG8DWfUr%2FxZCH0ekCARCAO8en7Q2XmCdoU2iV5QzYQA7Mxf7Sk3mY4sLl1AKJnTE%2BkqVTgd39Xu8pDuxjuJEi15Id46B8LdYdD8HOAgAAAAAMAAAQAAAAAAAAAAAAAAAAADBzFgminuIbhS5yKEDJs7D%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADIqsKqCK3rCNW0c884Qr6m6d6WyIFcj0FNvuamzuOYL7il5vz2FUkQ7%2BSm9H3rE3Zlvlc4qvX5tCVUBuoAx5DfG4%2FM%3D&product=confluence).
 
 **Rovo can finally do the big jobs.** Heavy Lifter is a safety harness that lets Rovo do the big jobs: you ask in one
 sentence, approve one card, and it changes up to thousands of work items as you, then checks the result in Jira and can
-undo it.
+undo it. When a teammate or an automation makes a bad change across many items, it can put that back too (labels,
+priority, assignee, due date, status and parent), leaving alone anything changed again since.
 
-Atlassian documents Rovo agents' Jira bulk actions as limited to 20 work items at a time, and Rovo can't read a PDF attached to an item or show
+In our own test (one run, 266 items, BENCHMARK.md), plain Rovo added a label 50 items at a time: six approvals and
+about 22 minutes (Atlassian documents Rovo agents' Jira bulk actions as limited to 20 work items at a time). Rovo also can't read a PDF attached to an item or show
 you afterwards exactly what it changed. Every Heavy Lifter change runs through the same five steps:
 
 | Step | What happens | Why it matters |
@@ -48,8 +50,9 @@ nobody uses yet, like `hl-test`, so you can see exactly what the app did.
 | 3 | Open **See every change** | A Jira page: each item, before → after, when, and what it holds now. It only shows items you can open. |
 | 4 | In Jira, open **ABC-2** and add any other label to it by hand (for example `keep-me`). | Your own edit, after the job. |
 | 5 | Back in the chat: *undo that* | One card. Accept → `hl-test` comes off ABC-1 and ABC-3. **ABC-2 is left alone and named**, because you changed it after the job. Reload the page from step 3: the undone rows show when they were undone. |
+| 6 | No chat needed: open project **ABC** → sidebar → **Heavy Lifter: recent changes**. Pick "Last hour" and "Labels", then **Show changes**. | Every label change from steps 2–5, grouped by who made it, from Jira's own history. **Put back** on a group shows its plan first; nothing changes until you choose "Put back now" (or **Cancel**). |
 
-That's the whole idea in five steps. To see scale, repeat step 2 with *every open work item in ABC* (Atlassian documents
+That's the whole idea in six steps. To see scale, repeat step 2 with *every open work item in ABC* (Atlassian documents
 Rovo agents' Jira bulk actions as limited to 20 work items at a time; one Heavy Lifter plan takes up to 20,000).
 
 ## More to try (optional — each needs what's in brackets)
@@ -82,7 +85,7 @@ Rovo agents' Jira bulk actions as limited to 20 work items at a time; one Heavy 
 Tips from our own testing:
 - If you ask from inside a work item, Rovo may fill in that item's project. Name the project when it matters.
 - Rovo sometimes rewords how the card looks. What the app checks is the text Rovo sends when you click Accept, and that
-  must match the plan exactly.
+  must carry the plan's own words (differences in capital letters, quote marks, spacing or a final full stop are ignored).
 - Each Accept card works once. Clicking a card that already ran shows "the request is invalid": that's Rovo refusing a
   repeat, so nothing happens twice. Ask again for a fresh card.
 - If a long conversation keeps showing the card without running it, start a **new chat** with Heavy Lifter.
@@ -128,15 +131,15 @@ documents Rovo agents' Jira bulk actions as limited to 20 work items at a time; 
 to 50.)
 
 ## Safety
-- Planning changes nothing. A job runs only from its own Accept card, carrying the plan's own words, or from the Undo
-  button on the jobs page (Jira admins only).
+- Planning changes nothing. A job runs only from its own Accept card, carrying the plan's own words, from the Undo
+  button on the jobs page (Jira admins only), or from "Put back now" on the recent changes page after its plan is shown.
 - A plan fixes its items: an item that starts matching later is not touched, and one found no longer matching when its
   turn comes is left alone. The receipt counts both.
 - A permanent delete needs words you type yourself. "Delete" alone archives instead (undoable where Jira allows
   archiving).
 - One job can't run twice at once (an atomic lock in Forge storage).
 - Heavy Lifter never stores who asked for a job. A job's own words (queries, comment text, lines) are stored only
-  encrypted, under a key that exists only in your chat's plan ID; plans are erased after 30 days. The change page never
+  encrypted, under a key that exists only in your chat's plan ID; each plan expires 30 days after it was last saved. The change page never
   sees those words: its link carries only the job's short id, and it reads before → after from Jira's own history, as the
   person looking.
 
@@ -153,8 +156,8 @@ shows it); a key Confluence doesn't know is named back to you, with the spaces y
 
 ## Honest limits
 - Undoing changes made outside Heavy Lifter covers labels, priority, assignee, due date, status and parent, on up to 1,000
-  items. A status goes back only where the workflow has a direct step to it (otherwise the item is named, with the nearest
-  status it can reach, and nothing is written).
+  items. A status goes back only where the workflow has a direct step to it (otherwise the item is named, with a status
+  it can reach when one is found, and nothing is written).
 - Undo is not an atomic rollback. The Jira operations used here do not provide a conditional "write only if unchanged"
   guard. A person, automation, or previously dispatched request can change an item between the history check and the
   write, or after read-back. Item locks and pending marks reduce overlap between Heavy Lifter undos but do not guarantee

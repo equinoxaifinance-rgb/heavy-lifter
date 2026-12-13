@@ -8,6 +8,9 @@ sentence, approve one card, and it changes up to thousands of work items as you,
 undo it. When a teammate or an automation makes a bad change across many items, it can put that back too (labels,
 priority, assignee, due date, status and parent), leaving alone anything changed again since.
 
+**We do the hard things so the customer doesn't have to.** Every capability was built from a real customer problem: the
+use cases behind 13 open requests on Atlassian's own public Rovo tracker (499 votes), listed below.
+
 In our own test (one run, 266 items, BENCHMARK.md), plain Rovo added a label 50 items at a time: six approvals and
 about 22 minutes (Atlassian documents Rovo agents' Jira bulk actions as limited to 20 work items at a time). Rovo also can't read a PDF attached to an item or show
 you afterwards exactly what it changed. Every Heavy Lifter change runs through the same five steps:

@@ -1346,7 +1346,7 @@ async function runNextStepSuite(modulePath) {
   ({ up, ur } = await undo(e, plan.planId));
   for (let i = 0; i < 6 && !ur.finished; i++) ur = await e.h.undoJobAction({ planId: up.planId, dryRun: 'false' });
   const store4 = [...globalThis.__kvsStore.values()].join('\n');
-  check('X4 a value an automation keeps resetting: receipt names "Automation for Jira" as the cause; no person stored', ur.finished === true && /FAC-7 was changed back by Automation for Jira - a Jira automation rule/.test(ur.receipt || '') && !/Pat Tester/.test(store4), `ur=${S(ur)}`);
+  check('X4 a value an automation keeps resetting: receipt names "Automation for Jira" as the cause; no person stored', ur.finished === true && /FAC-7 was changed back by Automation for Jira \(an app or automation account, not a person/.test(ur.receipt || '') && !/Pat Tester/.test(store4), `ur=${S(ur)}`);
 
   // X5 someone else (Alice) changed FAC-5 after the job: undo leaves it and OFFERS; the offer previews who/what, and only
   // the confirmed plan overwrites. Alice's name is shown, never stored.
@@ -2047,7 +2047,7 @@ async function runCopySuite(modulePath) {
   const c4 = created(e);
   const files = (s) => ((c4.find((i) => i.summary === s) || {}).attachments || []).map((x) => x.filename + '=' + x.content.toString());
   check('CP4 copies carry their files: Alpha copy has alpha.pdf (same bytes), Beta copy has beta.txt; card and receipt say so',
-    /and 2 attachments/.test(p4.card || '') && JSON.stringify(files('Alpha')) === '["alpha.pdf=AAAAA"]' && JSON.stringify(files('Beta')) === '["beta.txt=BBBB"]' && /Attachments: 2 of 2 copied/.test(r4.receipt || '') && r4.finished === true,
+    /and 2 attachments/.test(p4.card || '') && JSON.stringify(files('Alpha')) === '["alpha.pdf=AAAAA"]' && JSON.stringify(files('Beta')) === '["beta.txt=BBBB"]' && /Attachments: 2 of 2 on the copies/.test(r4.receipt || '') && r4.finished === true,
     'p=' + S(p4) + ' r=' + S(r4) + ' a=' + S(files('Alpha')) + ' b=' + S(files('Beta')));
   // CP5 Jira stored the file but the answer was lost: continue finds it on the copy - attached ONCE
   e = await v7Env(modulePath, { n: 6 });

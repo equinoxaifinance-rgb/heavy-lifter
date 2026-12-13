@@ -623,7 +623,7 @@ async function receiptOf(plan, rand, deadline = Date.now() + 3000) {
   const v = workDone ? await verifyAll(plan, rand, deadline) : null;
   const checkedAll = !!v && v.toGo === 0 && !plan.vbad.length;
   const proof = !v ? '' : checkedAll
-    ? ` I re-read all ${v.total} page(s) just now: ${v.checked - (plan.vedited || []).length} read back exactly as ${plan.kind === 'undo' ? 'they were before the job' : 'the job left them'}${(plan.vedited || []).length ? `; ${plan.vedited.length} hold the job's edit in their page history but were edited again since` : ''}.`
+    ? ` I have re-read all ${v.total} page(s): ${v.checked - (plan.vedited || []).length} read back as ${plan.kind === 'undo' ? 'they were before the job' : 'the job left them'}${(plan.vedited || []).length ? `; ${plan.vedited.length} hold the job's edit in their page history but were edited again since` : ''}.`
     : ` Re-reading every page: ${v.checked} of ${v.total} confirmed so far${plan.vbad.length ? `, ${plan.vbad.length} did not read back yet (I look again on continue)` : ''}.`;
   const stuck = (plan.vstuck || []).length ? ` ${plan.vstuck.length} page(s) still did not read back after 3 looks - check them by hand (page ids: ${plan.vstuck.slice(0, 10).join(', ')}).` : '';
   // "Verified in Confluence just now" only once every changed page has read back; before that, "So far".

@@ -343,7 +343,7 @@ async function suite(modulePath) {
   e = await env(modulePath, { pages: Array.from({ length: 15 }, (_, i) => ({ id: String(320 + i), title: 'X' + i })) });
   const c25 = await e.h.planLabels({ cql: 'space = HR', label: 'ww' });
   const r25 = await go(e, c25);
-  check('C25 a finished job re-read ALL 15 changed pages', r25.finished === true && /Verified in Confluence just now/.test(r25.receipt || '') && /re-read all 15 page\(s\) just now: 15 read back/.test(r25.receipt || ''), S(r25));
+  check('C25 a finished job re-read ALL 15 changed pages', r25.finished === true && /Verified in Confluence just now/.test(r25.receipt || '') && /I have re-read all 15 page\(s\): 15 read back as the job left them/.test(r25.receipt || ''), S(r25));
 
   // C26 (Codex) a page stuck at "check by hand" means the receipt never says "Verified"
   e = await env(modulePath, { noStick: ['1'], pages: [{ id: '1', title: 'One' }, { id: '2', title: 'Two' }] });
@@ -368,7 +368,7 @@ async function suite(modulePath) {
   const real28 = e.c.request.bind(e.c); let edited28 = false;
   e.c.request = async (url, o) => { const r = await real28(url, o); if (o.method === 'PUT' && !edited28) { edited28 = true; e.c.edit('1', '<p>old again</p>'); } return r; };
   const r28 = await go(e, c28);
-  check('C28 a page edited again since the job is named as such', r28.finished === true && /0 read back exactly as the job left them; 1 hold the job's edit in their page history but were edited again since/.test(r28.receipt || ''), S(r28));
+  check('C28 a page edited again since the job is named as such', r28.finished === true && /0 read back as the job left them; 1 hold the job's edit in their page history but were edited again since/.test(r28.receipt || ''), S(r28));
 
   // C29 (Codex) the re-read never starts past Rovo's time budget (a write that ends at 20.9 s gets no re-read in that call)
   {
@@ -390,7 +390,7 @@ async function suite(modulePath) {
     const req30 = e.c.request.bind(e.c); let wrote30 = false;
     e.c.request = async (url, o) => { if (wrote30 && url === '/wiki/api/v2/pages/1?body-format=storage') return { ok: false, status, json: async () => ({ message: 'no' }), text: async () => 'no' }; const r = await req30(url, o); if (o.method === 'PUT') { wrote30 = true; e.c.edit('1', '<p>old again</p>'); } return r; };
     const r30 = await go(e, c30);
-    check('C30 (' + status + ') an unreadable page is not "read back exactly as the job left it"', !/Verified in Confluence/.test(r30.receipt || '') && !/1 read back exactly/.test(r30.receipt || ''), S(r30));
+    check('C30 (' + status + ') an unreadable page is not "read back exactly as the job left it"', !/Verified in Confluence/.test(r30.receipt || '') && !/1 read back as/.test(r30.receipt || ''), S(r30));
   }
 
   // C31 (Codex round 2, C3) the label reader stops at the time budget even inside one page's many labels

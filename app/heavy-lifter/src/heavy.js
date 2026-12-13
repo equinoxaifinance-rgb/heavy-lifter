@@ -92,7 +92,7 @@ async function countWorkItemsRaw(payload) {
   const jql = String(payload.jql || '').trim();
   if (!jql) return 'Which work items should I count? Tell me a project (for example: open work in project ABC) or some work item keys.';
   const { count, pages, capped } = await exactCount(jql);
-  return { exactCount: count, capped, pagesRead: pages, method: 'counted by code across every page (not estimated)', jql };
+  return { exactCount: count, capped, pagesRead: pages, method: capped ? `counted by code up to ${COUNT_CAP} - there are more, so this is a lower bound (not estimated)` : 'counted by code across every page (not estimated)', jql };
 }
 
 // =====================================================================================
@@ -146,7 +146,7 @@ async function aggregateFieldRaw(payload) {
     // Never cut the list silently: say how many groups exist and how many are shown (largest first).
     totalGroups: result.length, groupsShown: Math.min(50, result.length),
     ...(result.length > 50 ? { groupsNote: `There are ${result.length} groups; the 50 largest are shown. Ask for a narrower query to see the rest.` } : {}),
-    method: 'every matching work item read and computed by code (no sampling, no estimate)',
+    method: capped ? 'computed by code from the matching work items up to the read limit - more exist, so narrow the query for an exact result' : 'every matching work item read and computed by code (no sampling, no estimate)',
     note: field ? 'Average is over work items that have a value; items with no value are counted in workItems but not in the average.' : undefined,
     results: result.slice(0, 50),
     // A chart Rovo can show as-is (text bars), largest groups first.
@@ -1697,7 +1697,7 @@ async function listReceipt(plan, rand, running = 0) {
   }
   const noun = { comment: 'comments', worklog: 'work logs', link: 'links', watch: plan.op === 'remove' ? 'unwatches' : 'watches', text: `${plan.field} edits` }[plan.kind] || 'changes';
   line = `Jira confirmed ${plan.done || 0} of ${plan.total} ${noun} (each one by Jira's own reply, or found on the item when a reply was lost)${plan.already ? ` - ${plan.already} ${plan.already === 1 ? 'was' : 'were'} already that way, so I left ${plan.already === 1 ? 'it as it was' : 'them as they were'}` : ''}.`;
-  if (retry) line += ` ${retry} hit "too many requests" and will be tried again on "continue".`;
+  if (retry) line += ` ${retry} hit a temporary Jira error (busy, or no answer) and will be tried again on "continue".`;
   if (unknown) line += ` ${unknown} could not be confirmed yet; on "continue" I check each item first and never post twice.`;
   if (plan.total - plan.pos > 0) line += ` ${plan.total - plan.pos} not started yet.`;
   if (refused) line += ` Jira refused ${refused} (${why}); I left those alone.`;
@@ -2353,18 +2353,18 @@ async function undoReceipt(plan) {
   const later = plan.later || [], notOurs = plan.notOurs || 0, refused = (plan.refused || []).length, retry = (plan.retry || []).length;
   const why = Object.entries(plan.refuseReasons || {}).map(([k, n]) => `${n} ${REFUSE_WORDS[k] || k}`).join('; ');
   let line = plan.sourceKind === 'comment'
-    ? `Undone: ${plan.done || 0} of ${plan.total} comments from that job are removed (re-checked on each item).`
+    ? `Undone: ${plan.done || 0} of ${plan.total} comments from that job are removed (Jira confirmed each one).`
     : ['worklog', 'link', 'watch'].includes(plan.sourceKind)
-    ? `Undone: ${plan.done || 0} of ${plan.total} ${{ worklog: 'work logs from that job are removed', link: 'links from that job are removed', watch: 'watch changes from that job are reversed' }[plan.sourceKind]} (re-checked on each item).`
+    ? `Undone: ${plan.done || 0} of ${plan.total} ${{ worklog: 'work logs from that job are removed', link: 'links from that job are removed', watch: 'watch changes from that job are reversed' }[plan.sourceKind]} (Jira confirmed each one).`
     : `Undone: ${plan.done || 0} of ${plan.total} ${plan.total === 1 ? 'item is' : 'items are'} back to what ${plan.total === 1 ? 'it was' : 'they were'} before the job (Jira's own history gave each before-value; I re-read every item after).`;
   if (later.length) line += ` ${later.length} ${later.length === 1 ? 'was' : 'were'} changed after the job (by you or someone else), so I left ${later.length === 1 ? 'it' : 'them'} as ${later.length === 1 ? 'it is' : 'they are'} (${later.slice(0, 5).join(', ')}${later.length > 5 ? ', ...' : ''}).`;
   const apps = Object.entries(plan.laterApps || {});
-  if (apps.length) line += ` ${apps.map(([k]) => k).slice(0, 5).join(', ')} ${apps.length === 1 ? 'was' : 'were'} changed back by ${[...new Set(apps.map(([, n]) => n))].join(', ')} - a Jira automation rule, which will reset them again until that rule is changed.`;
+  if (apps.length) line += ` ${apps.map(([k]) => k).slice(0, 5).join(', ')} ${apps.length === 1 ? 'was' : 'were'} changed back by ${[...new Set(apps.map(([, n]) => n))].join(', ')} (an app or automation account, not a person; if it is an automation rule, it may change them back again).`;
   if (notOurs) line += ` ${notOurs} were not changed by that job (nothing to undo).`;
   if ((plan.unreadable || []).length) line += ` ${plan.unreadable.length} could not be read (deleted, or you can no longer open them), so they were not undone.`;
   line += nearestLine(plan);
   if ((plan.unconfirmed || []).length) line += ` ${plan.unconfirmed.length} did not read back as expected yet (I will look again on "continue"): ${plan.unconfirmed.slice(0, 5).join(', ')}.`;
-  if ((plan.stuck || []).length) line += ` ${plan.stuck.length} would not stay put back after 3 tries - something in Jira keeps changing them; check them by hand: ${plan.stuck.slice(0, 5).join(', ')}${plan.stuck.length > 5 ? ', ...' : ''}.`;
+  if ((plan.stuck || []).length) line += ` ${plan.stuck.length} did not read back as put back after 3 looks, so check them by hand: ${plan.stuck.slice(0, 5).join(', ')}${plan.stuck.length > 5 ? ', ...' : ''}.`;
   if (retry) line += ` ${retry} hit a temporary Jira error and will be tried again on "continue".`;
   if (plan.total - plan.pos > 0) line += ` ${plan.total - plan.pos} not started yet.`;
   if (plan.throttled) line += ' Jira is limiting how fast requests can be made right now (its rate limit), so nothing more was undone in this step.'; // v29s
@@ -3713,7 +3713,7 @@ export async function jobChanges(payload) {
   // Kinds Jira's field history cannot show: list the items and what happened to each.
   const src = isUndo ? (p.source || {}) : p;
   const fieldKind = TRAIL_FIELD_KINDS.includes(src.kind || 'labels') && !(isUndo && !TRAIL_FIELD_KINDS.includes(p.sourceKind || 'labels'));
-  if (!fieldKind) return { ...page, rows: items.map((x) => ({ key: x.key, action: isUndo ? 'the job\'s change was removed' : (TRAIL_ACTIONS[kind] || 'changed') })) };
+  if (!fieldKind) return { ...page, rows: items.map((x) => ({ key: x.key, action: isUndo ? 'undo was run on this item (the receipt counts what was removed)' : (TRAIL_ACTIONS[kind] || 'changed') })) };
 
   // Field kinds: before -> after from Jira's own history, inside the job's time window.
   const match = { ...src, value: (src.kind === 'assignee') ? (((src.value || {}).fingerprint || (src.value || {}).accountId || (src.value || {}).set) ? { set: true } : {}) : src.value };
@@ -4181,7 +4181,7 @@ async function createReceipt(plan, rand) {
   if ((plan.dupSkip || []).length) line += ` ${plan.dupSkip.length} already existed, so I did not create them again (${(plan.dupNames || []).slice(0, 5).join('; ')}).`;
   if ((plan.refused || []).length) line += ` Jira refused ${(plan.refused || []).length} (${why}): line(s) ${(plan.refused || []).slice(0, 10).map((n) => Number(n) + 1).join(', ')}.${(plan.badFields || []).length ? ` Fields Jira objected to: ${plan.badFields.slice(0, 8).join(', ')}.` : ''}`;
   if (retry || inflight) line += ` ${retry + inflight} hit a temporary Jira error and will be tried again on "continue" (never created twice).`;
-  if (plan.copyAtt) { const left = attPending(plan); line += ` Attachments: ${plan.attCopied || 0} of ${plan.attTotal || 0} copied${plan.attFailed ? `, ${plan.attFailed} Jira would not copy` : ''}${left ? `, ${left} still to copy (continue)` : ''}.`; }
+  if (plan.copyAtt) { const left = attPending(plan); line += ` Attachments: ${plan.attCopied || 0} of ${plan.attTotal || 0} on the copies (copied, or a file with the same name was already there)${plan.attFailed ? `, ${plan.attFailed} Jira would not copy` : ''}${left ? `, ${left} still to copy (continue)` : ''}.`; }
   if (plan.total - plan.pos > 0) line += ` ${plan.total - plan.pos} not started yet.`;
   if (plan.hiccup) line += ' Jira did not answer as expected on this step; nothing was created twice - say continue to try again.';
   const finished = plan.pos >= plan.total && retry === 0 && inflight === 0 && exist === ids.length && !plan.hiccup && attPending(plan) === 0;

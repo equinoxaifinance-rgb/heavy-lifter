@@ -20,6 +20,10 @@ you afterwards exactly what it changed. Every Heavy Lifter change runs through t
 
 Read-only questions (counts, totals, backlog clean-up, reading files and forms) skip the card: they change nothing.
 
+**Largest live run** (production app, 2026-12-13): one sentence and one card labelled **5,955** work items; Jira's own
+history shows the last one changed about 20 minutes after the plan. Undo put all 5,955 back in 33 minutes. One
+approval covers the whole job, but a long job needs "continue" now and then, and waits for Jira's own pace.
+
 ## What you need
 - A Jira Cloud site **with Rovo turned on** (Atlassian makes Rovo available on Standard, Premium and Enterprise plans;
   an admin may need to enable it).
@@ -45,8 +49,8 @@ nobody uses yet, like `hl-test`, so you can see exactly what the app did.
 | 4 | In Jira, open **ABC-2** and add any other label to it by hand (for example `keep-me`). | Your own edit, after the job. |
 | 5 | Back in the chat: *undo that* | One card. Accept → `hl-test` comes off ABC-1 and ABC-3. **ABC-2 is left alone and named**, because you changed it after the job. Reload the page from step 3: the undone rows show when they were undone. |
 
-That's the whole idea in five steps. To see scale, repeat step 2 with *every open work item in ABC* (Rovo's own bulk
-actions stop at 20; this has no such stop).
+That's the whole idea in five steps. To see scale, repeat step 2 with *every open work item in ABC* (Atlassian documents
+Rovo agents' Jira bulk actions as limited to 20 work items at a time; one Heavy Lifter plan takes up to 20,000).
 
 ## More to try (optional — each needs what's in brackets)
 - *Clean up the ABC backlog: what's stale, duplicated or unowned?* — read-only report computed by code (looks at up to the
@@ -89,7 +93,7 @@ to id) · write:confluence-content (add / remove page labels) · storage:app (pl
 Atlassian's public Rovo feature tracker (open requests; vote counts from our pull on 2026-12-10). Heavy Lifter addresses
 the use cases behind **13 of them, 499 votes**:
 - **Fully (8 requests, 309 votes):** read Jira/JSM forms (ROVO-317, 75) · make a file you can download (ROVO-160, 52) ·
-  link child items to a parent (ROVO-324, 47) · read an item's history (ROVO-329, 43; the latest 200 changes) · correct
+  link child items to a parent (ROVO-324, 47) · read an item's history (ROVO-329, 43; the latest 200 changes - in our December test plain Rovo answered this one too) · correct
   results on big queries (ROVO-396, 25) · count and sum correctly (ROVO-535, 24) · total number fields (ROVO-509, 24) ·
   correct answers on large data (ROVO-287, 19).
 - **Partly (5 requests, 190 votes):** a record of what was done (ROVO-154, 63: the change page and the jobs page) · edit
@@ -103,8 +107,8 @@ Limits in the code: labels, fields and status up to 20,000 items per plan; creat
 2,000. Run live on our test site: all 266 items of one project behind one card, then undone (2026-12-11), and about 5,000
 items in another project (2026-12-10). Largest live run, on the production app (2026-12-13): one sentence and one card
 labelled 5,955 work items (27 more were locked by their workflow and left out, as the card said); Jira's exact search
-then counted 5,955. That took about 14 minutes from the plan to the verified receipt, with two "continue"s. Undo put
-all 5,955 back in 33 minutes over 51 steps: undo restores each item from its own history, one by one, so it is slower than
+then counted 5,955. Jira's own history shows the last item changed about 20 minutes after the plan (the last part was
+handed to Jira's bulk engine at 14 minutes), with two "continue"s. Undo put all 5,955 back in 33 minutes over 51 steps: undo restores each item from its own history, one by one, so it is slower than
 the job itself, and for about 8 of those minutes Jira's rate limit held it back. Afterwards no item carried the label, and
 items that already had another label kept it. We have not run 20,000 live.
 

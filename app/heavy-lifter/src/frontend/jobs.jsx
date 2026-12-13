@@ -71,14 +71,14 @@ function App() {
 
   return (
     <Stack space="space.200">
-      <Text>Every job Heavy Lifter ran on this site in the last 30 days, newest first. Each result was read back from Jira after the job. Undo shows its plan first; nothing changes until you choose "Undo now".</Text>
+      <Text>The jobs Heavy Lifter ran on this site in the last 30 days (up to 200), newest first. Each result is the receipt recorded when the job ran. Undo shows its plan first; nothing changes until you choose "Undo now".</Text>
       {notice ? <SectionMessage appearance={notice.ok ? 'success' : 'warning'}><Text>{notice.text}</Text></SectionMessage> : null}
       {loadError ? <SectionMessage appearance="error"><Text>Could not read the jobs: {loadError}</Text></SectionMessage> : null}
       {!data && !loadError ? <Spinner label="Reading jobs" /> : null}
       {data ? (
         <DynamicTable
           caption={(data.jobs || []).length < data.total ? `The latest ${(data.jobs || []).length} of ${data.total} jobs` : `${data.total} job${data.total === 1 ? '' : 's'}`}
-          head={{ cells: [{ key: 'when', content: 'When' }, { key: 'what', content: 'Job' }, { key: 'status', content: 'Status' }, { key: 'result', content: 'Recorded result (read from Jira when the job ran)' }, { key: 'undo', content: '' }] }}
+          head={{ cells: [{ key: 'when', content: 'When' }, { key: 'what', content: 'Job' }, { key: 'status', content: 'Status' }, { key: 'result', content: 'Recorded result (as the job reported it)' }, { key: 'undo', content: '' }] }}
           rows={rows}
           rowsPerPage={20}
           emptyView="No jobs yet. Open Rovo chat, choose Heavy Lifter, and ask it to change a few work items - for example: add the label hl-test to ABC-1, ABC-2 and ABC-3 (use your own keys)."

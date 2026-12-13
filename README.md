@@ -73,8 +73,8 @@ Rovo agents' Jira bulk actions as limited to 20 work items at a time; one Heavy 
 - Sprints and releases [a Jira Software scrum board / project versions] — *create a sprint called X on board Y*,
   *write release notes for version 1.0*. Starting or completing a sprint can't be undone; the card says so.
 - Service requests [Jira Service Management] — one request per line.
-- **Jira Settings → Apps → Heavy Lifter jobs** [admins] — the latest jobs on the site with their recorded results, each
-  with an Undo that shows its plan first.
+- **Jira Settings → Apps → Heavy Lifter jobs** [admins] — recent jobs on the site (up to 200, from the
+  first 2,000 stored plans) with their recorded results, each with an Undo that shows its plan first.
 - *Who changed the labels on ABC-1, ABC-2 and ABC-3 in the last 3 hours, and what did they change?* — read-only: who changed
   which field on how many items, automation accounts marked, straight from Jira's own history (up to 1,000 items). Each
   group comes with the exact inputs to put it back.
@@ -150,8 +150,10 @@ to 50.)
 **Heavy Lifter for Confluence** is a separate, small companion app with its own install link
 **[Heavy Lifter for Confluence](https://developer.atlassian.com/console/install/c76898c9-071a-4a6f-9f2d-46e1c2cab230?signature=AYABeKIDqO2JdinN7TSwJ2fFHG4AAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBPjRzTK7uzneurKBRBmHMfAAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDGwe2Nkz6PpYkwaTrAIBEIA7paKnJKeaDsJ9kFZPXSjs92B66aqzgF0QM%2BnfuNigUCy1xtgJTh8%2Fbq0xb66M0IxemLaP9lf7iVJy%2FzYAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgHN7ko4wqVSmJmtPlSdPgBwAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMbsaCdpbTCByUXeK8AgEQgDvpMjY%2B3dAeI2di1ZZxBIWojwV41Kcs012dmKMGQNSgBve5tJ52mpWxQnIOQ9308Ie9BPAMo47BllIC9wAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEATerbegHcD8h%2B3EQEDgfBhcAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAxMG8DWfUr%2FxZCH0ekCARCAO8en7Q2XmCdoU2iV5QzYQA7Mxf7Sk3mY4sLl1AKJnTE%2BkqVTgd39Xu8pDuxjuJEi15Id46B8LdYdD8HOAgAAAAAMAAAQAAAAAAAAAAAAAAAAADBzFgminuIbhS5yKEDJs7D%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADIqsKqCK3rCNW0c884Qr6m6d6WyIFcj0FNvuamzuOYL7il5vz2FUkQ7%2BSm9H3rE3Zlvlc4qvX5tCVUBuoAx5DfG4%2FM%3D&product=confluence)**. (Atlassian limits an app that covers both Jira and Confluence to a single site,
 so judges couldn't install a combined one.) It does find and replace in the text of many pages, adds or removes a label
-on many pages, and creates many pages under a parent. Same one card. After the job it re-reads **every** page it changed,
-and the receipt says how many read back as the job left them and names any page edited again since. A page that still doesn't after three looks
+on many pages, and creates many pages under a parent. Same one card. After the job it checks **every** page it changed
+(a relabelled page by whether the label is there; an edited page by Heavy Lifter's own version note on its latest
+version; a created page by its status and title), possibly across
+several "continue" steps, and the receipt says how many checked out and names any page edited again since. A page that still doesn't after three looks
 is named, by id, for a check by hand. Undo works from page history.
 Open Rovo **from inside Confluence** and pick **Heavy Lifter for Confluence** there: Rovo gives an agent its actions only
 in the app they belong to, so from Jira's Rovo panel it cannot reach your pages. Use your space's key (Space settings

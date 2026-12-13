@@ -2766,6 +2766,19 @@ async function runCodexSuite(modulePath) {
     preview: [`FAC-1: labels [] -> [${'M'.repeat(200)}]`] }) };
   check('CX42 a running job, a long receipt and a crowded card all keep the locked-items note (and the card an example)', /12 more left out \(locked by Jira's workflow\)/.test(j42.result || '') && (k42.result || '').length <= 400 && /5 more left out \(locked by Jira's workflow\)|5 matching items cannot be edited/.test(k42.result || '') && /For example:/.test((c42 && c42.card) || '') && /locked by Jira's workflow/.test((c42 && c42.card) || ''), S({ j42: j42.result, k42: k42.result, card: c42 && c42.card }));
 
+  // CX43 v29s (live 5,955-item undo, 2026-12-13): when Jira rate-limits the undo (search 429), the reply says so and
+  // asks the user to wait - never a silent "More remain. Say continue". CONTROLS: 'throttle-silent' and
+  // 'throttle-next-silent' must each FAIL CX43.
+  e = await v7Env(modulePath, { n: 3 });
+  const p43 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'x43' }, e.ctx);
+  await go(e, p43);
+  const u43 = await e.h.planUndoJob({ fromPlanId: p43.planId }, e.ctx);
+  const real43 = e.jira.request;
+  e.jira.request = async (p, o, m) => (p.startsWith('/rest/api/3/search/jql') ? { ok: false, status: 429, json: async () => ({}), text: async () => 'rate limited' } : real43(p, o, m));
+  const r43 = u43 && u43.planId ? await e.h.runPlan({ planId: u43.planId, whatWillHappen: u43.card }, e.ctx) : {};
+  e.jira.request = real43;
+  check('CX43 a rate-limited undo says Jira asked to slow down - never a silent "more remain"', r43.finished === false && /rate limit/.test(r43.receipt || '') && /slow down/.test(r43.next || '') && !/^More remain/.test(r43.next || ''), S(r43));
+
   // CX2 approved items that left the query are NOT counted as done
   e = await v7Env(modulePath, { n: 6 });
   const p2 = await e.h.planAddLabel({ jql: 'project = FAC AND status = "Open"', label: 'drift' }, e.ctx);
@@ -3438,6 +3451,8 @@ try {
     ['running-line-empty', [["    : p.status === 'jira-working' ? 'Jira is still working on it' : ''; // v29r", "    : ''; // v29r"]], 'CX42'],
     ['cut-drops-locked', [["rs.length <= 400 || !L ||", "true ||"]], 'CX42'],
     ['card-drops-example', [["(pv ? 420 : Math.max(420, base.length + 125))", "420"]], 'CX42'],
+    ['throttle-silent', [["if (plan.throttled) line += ' Jira is limiting", "if (false) line += ' Jira is limiting"]], 'CX43'],
+    ['throttle-next-silent', [[": plan.throttled ? 'Jira asked me to slow down.", ": false ? 'Jira asked me to slow down."]], 'CX43'],
     ['plan-raw-error', [["catch (e) { const f = friendlySearchError(e); if (f) return f; throw e; } // v29 plans", "catch (e) { throw e; } // v29 plans"]], 'CX19'],
     ['departed-counted-done', [["      head = `Verified in Jira just now: ${Math.max(0,", "      const head2 = `Verified in Jira just now: ${Math.max(0,"]], 'CX2'],
     ['big-left-skipped', [["  if (finished && plan.frozenN) {", "  if (finished && plan.frozenN && plan.frozenN <= 5000) {"]], 'CX3'],

@@ -1254,7 +1254,7 @@ async function bulkLabel(payload, mode, context, buildDraft = labelDraft) {
       ...(scan.unchecked ? { lockCheck: 'Jira\'s edit locks were not all checked in time: any locked item will be refused and named, never forced.' } : {}),
       ...(draft.kind === 'status' ? { note: 'Status moves follow each item\'s own workflow, one item at a time (Jira\'s bulk engine skips workflow steps that have a screen). Items with no path to that status, or whose step asks for extra fields, are refused and reported - never forced.' } : {}),
       planId: newPlanId, sample, capped, preview,
-      frozen: `Only these ${count} items will be touched, even if more match the query later; any of them that changes before the job reaches it is left alone and named.`,
+      frozen: `Only these ${count} items will be touched, even if more match the query later.`, // v29s: no promise the write path does not keep
       ...(lockedCount || scan.locked.some((l) => l.count == null) ? { lockedByJiraWorkflow: `${lockedUnknown ? (lockedCount ? `At least ${lockedCount} more items` : 'Some more items') : `${lockedCount} more items`} match, but Jira's workflow does not allow editing them in their current status, so they are left out: ${scan.locked.map((l) => `${l.count == null ? 'some' : l.count} ${l.issuetype} in status ${l.status}`).join('; ')}.` } : {}),
       next: `To apply, confirm and I will start it with dryRun false and planId ${newPlanId}.`
     };
@@ -2367,6 +2367,7 @@ async function undoReceipt(plan) {
   if ((plan.stuck || []).length) line += ` ${plan.stuck.length} would not stay put back after 3 tries - something in Jira keeps changing them; check them by hand: ${plan.stuck.slice(0, 5).join(', ')}${plan.stuck.length > 5 ? ', ...' : ''}.`;
   if (retry) line += ` ${retry} hit a temporary Jira error and will be tried again on "continue".`;
   if (plan.total - plan.pos > 0) line += ` ${plan.total - plan.pos} not started yet.`;
+  if (plan.throttled) line += ' Jira is limiting how fast requests can be made right now (its rate limit), so nothing more was undone in this step.'; // v29s
   if (refused) line += ` Jira refused ${refused} (${why}).`;
   return { receipt: line, finished: plan.pos >= plan.total && retry === 0 && !(plan.unconfirmed || []).length && !(plan.inflight || []).length, undone: plan.done || 0, changedLater: later.length, notChangedByJob: notOurs, unreadable: (plan.unreadable || []).length, refusedByJira: refused, unconfirmed: (plan.unconfirmed || []).length, stuck: (plan.stuck || []).length };
 }
@@ -2608,12 +2609,15 @@ async function undoJob(payload) {
       } catch (e) {
         // Never let a crash read as 'done': the whole batch goes back to be tried again.
         console.log(`[heavy-lifter] undo batch failed: ${String((e && e.message) || e).slice(0, 200)}`);
+        // v29s (live, 5,955-item undo): Jira's rate limit (429) is said plainly - never a silent "more remain".
+        if (/\(429\)/.test(String((e && e.message) || e))) plan.throttled = true;
         plan.retry = [...new Set([...(plan.retry || []), ...refsBatch.map(String)])];
         plan.inflight = [];
         await savePlan(rand, plan);
         break;
       }
       plan.inflight = [];
+      delete plan.throttled; // v29s: a batch got through - Jira is no longer holding us back
       await savePlan(rand, plan);
     }
   } finally {
@@ -2626,7 +2630,7 @@ async function undoJob(payload) {
   const r = plan.lastReceipt;
   const leftAlone = (r.changedLater || 0) + (r.refusedByJira || 0) + (r.stuck || 0) + (r.unreadable || 0);
   const offer = r.changedLater && !plan.force ? ` The ${r.changedLater} changed after the job can still be put back: if the user wants that, call undo-job with fromPlanId ${planId} and putBackChangedLater true - it first shows each one (what it is now and who changed it) and changes nothing until they confirm.` : '';
-  return { planId, ...r, next: (r.finished ? (leftAlone ? `Finished what can be undone: ${leftAlone} item(s) could not be put back (named above).` : 'Finished.') : `More remain. Say "continue" and I will do the next part.`) + offer };
+  return { planId, ...r, next: (r.finished ? (leftAlone ? `Finished what can be undone: ${leftAlone} item(s) could not be put back (named above).` : 'Finished.') : plan.throttled ? 'Jira asked me to slow down. Wait a minute or two, then say "continue" - nothing is lost; the undo picks up where it stopped.' : `More remain. Say "continue" and I will do the next part.`) + offer };
 }
 
 export async function undoJobAction(payload) { return undoJob(payload); }

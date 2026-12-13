@@ -101,7 +101,12 @@ the use cases behind **13 of them, 499 votes**:
 ## Scale, and what we have actually run
 Limits in the code: labels, fields and status up to 20,000 items per plan; create and move up to 1,000; CSV export up to
 2,000. Run live on our test site: all 266 items of one project behind one card, then undone (2026-12-11), and about 5,000
-items in another project (2026-12-10). We have not run 20,000 live.
+items in another project (2026-12-10). Largest live run, on the production app (2026-12-13): one sentence and one card
+labelled 5,955 work items (27 more were locked by their workflow and left out, as the card said); Jira's exact search
+then counted 5,955. That took about 14 minutes from the plan to the verified receipt, with two "continue"s. Undo put
+all 5,955 back in 33 minutes over 51 steps: undo restores each item from its own history, one by one, so it is slower than
+the job itself, and for about 8 of those minutes Jira's rate limit held it back. Afterwards no item carried the label, and
+items that already had another label kept it. We have not run 20,000 live.
 
 One head-to-head on that 266-item job (BENCHMARK.md, W4), one run each: plain Rovo took about 22 minutes, six rounds and
 six approvals of at most 50 items each (our own wait between rounds is part of that time); an earlier Heavy Lifter build

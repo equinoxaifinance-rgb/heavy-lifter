@@ -153,7 +153,7 @@ so judges couldn't install a combined one.) It does find and replace in the text
 on many pages, and creates many pages under a parent. Same one card. After the job it checks **every** page it changed
 (a relabelled page by whether the label is there; an edited page by Heavy Lifter's own version note on its latest
 version; a created page by its status and title), possibly across
-several "continue" steps, and the receipt says how many checked out and names any page edited again since. A page that still doesn't after three looks
+several "continue" steps, and the receipt says how many checked out and names any page edited again since. A page that still doesn't check out after three looks
 is named, by id, for a check by hand. Undo works from page history.
 Open Rovo **from inside Confluence** and pick **Heavy Lifter for Confluence** there: Rovo gives an agent its actions only
 in the app they belong to, so from Jira's Rovo panel it cannot reach your pages. Use your space's key (Space settings

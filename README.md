@@ -1,6 +1,6 @@
 # Heavy Lifter — judges' guide
 
-> Updated 2026-12-13. Production: Jira app 4.12.0, Confluence app 2.2.0 (the same code as test builds 6.39.0 and 2.7.0,
+> Updated 2026-12-13. Production: Jira app 4.17.0, Confluence app 2.3.0 (the same code as test builds 6.44.0 and 2.8.0,
 > tested live on our test site). Install: [Heavy Lifter for Jira](https://developer.atlassian.com/console/install/16662823-3fe8-40d8-8412-15f324a04a74?signature=AYABeDGfk2eluTbAr60KqAxKt%2FQAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBLTg%2F8J%2B8rX%2BzgRiSqgFNiAAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDI1lpHXTz%2BI1OY7lAQIBEIA7NW23%2BCuAe6bYc2UOFonJmp8l4AbSnduR7z%2B6CcVI6z%2Ffz2TDaqcte71XnKlr068pnWnBcU0WY%2FWuDewAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgG7emDe7Ij0eOtDNCm%2BxvzkAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMkDl9I0Sq%2BiUNuH1KAgEQgDtLajZI0z2hFtNskedd8sXxTqZZCgRE040atRUExtul9ax%2Bf%2FcitTo6VUPQDzE1SUI%2B1hdSu3ck23l3fwAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAenKu10Tvp290d474KouICIAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAxfVj%2FeCJ4jpjVNryICARCAO1ur5gtRLVLtodqPWzfpTXWz0weknDgiIJ1rZGOT0pdZW3V1OJTeSprQSZliYxWWRlL%2BwlxuE3pGorWZAgAAAAAMAAAQAAAAAAAAAAAAAAAAABdP73K576dHP1KiypUUv5X%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADKuO1b9zIUwccdRUSy%2FkUbcwA7ZIEWJ%2BHBrGn5pMh%2FrFSD%2BycjtgLYMMXasonKAeqSVC8iqTBo1XiNqI7spgz5Xf5g%3D&product=jira) · [Heavy Lifter for Confluence](https://developer.atlassian.com/console/install/c76898c9-071a-4a6f-9f2d-46e1c2cab230?signature=AYABeKIDqO2JdinN7TSwJ2fFHG4AAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBPjRzTK7uzneurKBRBmHMfAAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDGwe2Nkz6PpYkwaTrAIBEIA7paKnJKeaDsJ9kFZPXSjs92B66aqzgF0QM%2BnfuNigUCy1xtgJTh8%2Fbq0xb66M0IxemLaP9lf7iVJy%2FzYAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgHN7ko4wqVSmJmtPlSdPgBwAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMbsaCdpbTCByUXeK8AgEQgDvpMjY%2B3dAeI2di1ZZxBIWojwV41Kcs012dmKMGQNSgBve5tJ52mpWxQnIOQ9308Ie9BPAMo47BllIC9wAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEATerbegHcD8h%2B3EQEDgfBhcAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAxMG8DWfUr%2FxZCH0ekCARCAO8en7Q2XmCdoU2iV5QzYQA7Mxf7Sk3mY4sLl1AKJnTE%2BkqVTgd39Xu8pDuxjuJEi15Id46B8LdYdD8HOAgAAAAAMAAAQAAAAAAAAAAAAAAAAADBzFgminuIbhS5yKEDJs7D%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADIqsKqCK3rCNW0c884Qr6m6d6WyIFcj0FNvuamzuOYL7il5vz2FUkQ7%2BSm9H3rE3Zlvlc4qvX5tCVUBuoAx5DfG4%2FM%3D&product=confluence).
 
 **Rovo can finally do the big jobs.** Heavy Lifter is a safety harness that lets Rovo do the big jobs: you ask in one
@@ -69,6 +69,15 @@ Rovo agents' Jira bulk actions as limited to 20 work items at a time; one Heavy 
 - Service requests [Jira Service Management] — one request per line.
 - **Jira Settings → Apps → Heavy Lifter jobs** [admins] — the latest jobs on the site with their recorded results, each
   with an Undo that shows its plan first.
+- *Who changed the labels on ABC-1, ABC-2 and ABC-3 in the last 3 hours, and what did they change?* — read-only: who changed
+  which field on how many items, automation accounts marked, straight from Jira's own history (up to 1,000 items). Each
+  group comes with the exact inputs to put it back.
+- *Put back the label changes Automation for Jira made on those items* — undo changes made by **anyone**, not only Heavy
+  Lifter: labels, priority, assignee, due date, status or parent. One card. Every change in that window is undone (or only
+  one named person's); an item changed again since is left alone and named. Try it: add a label to ABC-1 by hand, then
+  ask *put back the label changes I made by hand in the last 10 minutes on ABC-1*.
+- **Project sidebar → Heavy Lifter: recent changes** — the same as a screen: pick the time and the field, then **Put back**
+  on any group. It shows the plan first; nothing changes until you choose "Put back now".
 
 Tips from our own testing:
 - If you ask from inside a work item, Rovo may fill in that item's project. Name the project when it matters.
@@ -143,6 +152,17 @@ in the app they belong to, so from Jira's Rovo panel it cannot reach your pages.
 shows it); a key Confluence doesn't know is named back to you, with the spaces you can see.
 
 ## Honest limits
+- Undoing changes made outside Heavy Lifter covers labels, priority, assignee, due date, status and parent, on up to 1,000
+  items. A status goes back only where the workflow has a direct step to it (otherwise the item is named, with the nearest
+  status it can reach, and nothing is written).
+- Undo is not an atomic rollback. The Jira operations used here do not provide a conditional "write only if unchanged"
+  guard. A person, automation, or previously dispatched request can change an item between the history check and the
+  write, or after read-back. Item locks and pending marks reduce overlap between Heavy Lifter undos but do not guarantee
+  isolation. Clock differences and writes committed after protection expires can still cause collisions. A timeout, 5xx
+  response, or missing history entry does not prove that nothing changed. History can lag, and timestamps near the undo
+  start cannot reliably identify the undo's own change.
+- Two people with the same display name are told apart by a short tag made from their account ("Sam Lee [3f9a]"), shown
+  in the answer only; Heavy Lifter stores no names or account ids.
 - Undo can't reverse a permanent delete, or starting or completing a sprint. Undo of created or copied items, and of
   raised service requests, archives them, which needs a Premium/Enterprise plan and Jira admin rights (the plan says so
   before you accept); it cannot unsend notifications Jira already sent.

@@ -1046,11 +1046,19 @@ async function putOrNamed(key, body, reason) {
  *  resolution; we pick "Done" if it exists, else the first allowed one). Any OTHER required field -> refused. */
 async function moveOne(plan, key) {
   const want = String((plan.value || {}).name || '').toLowerCase();
+  // v30d (Codex #2): an outside undo names the exact status by ID (a name can be renamed or reused by another status).
+  const wantId = String((plan.value || {}).statusId || '');
+  const isWant = (x) => (wantId ? String((x.to || {}).id || '') === wantId : String((x.to || {}).name || '').toLowerCase() === want);
   const res = await api.asUser().requestJira(route`/rest/api/3/issue/${key}/transitions?expand=transitions.fields`);
   if (!res.ok) return okOrRefused(res);
   const list = (await res.json()).transitions || [];
-  const t = list.find((x) => String((x.to || {}).name || '').toLowerCase() === want);
+  const t = list.find(isWant);
   if (t) return takeStep(plan, key, t);
+  // v31c (Codex rounds 2-4): an undo of changes made OUTSIDE Heavy Lifter moves a status back only by a DIRECT step. A
+  // two-step route through another status could be cut off halfway, and telling the undo's own half-step from someone
+  // else's edit took machinery that kept breaking - so it is not attempted: the item is named, with the nearest status
+  // it can step to, and nothing is written. (Undo of Heavy Lifter's OWN jobs still uses two-step routes.)
+  if (wantId) { await noteNearest(plan, key, list, String((plan.value || {}).name || want)); return 'refused:no-path'; }
   // No direct step (Done -> Open often does not exist): look for a two-step route through the item's own workflow.
   const route2 = await findRoute(key, list, want);
   if (!route2) { await noteNearest(plan, key, list, String((plan.value || {}).name || want)); return 'refused:no-path'; }
@@ -1058,7 +1066,7 @@ async function moveOne(plan, key) {
   if (r1 !== 'ok') return r1;
   const next = await api.asUser().requestJira(route`/rest/api/3/issue/${key}/transitions?expand=transitions.fields`);
   const list2 = next.ok ? ((await next.json()).transitions || []) : [];
-  const t2 = list2.find((x) => String((x.to || {}).name || '').toLowerCase() === want);
+  const t2 = list2.find(isWant);
   const r2 = t2 ? await takeStep(plan, key, t2) : 'refused:no-path';
   if (r2 === 'ok') { plan.viaSteps = (plan.viaSteps || 0) + 1; return 'ok'; }
   // Never leave it halfway if Jira lets us step back to where it was.
@@ -2196,7 +2204,8 @@ async function fetchHistories(ids, fieldId, deadline = 0) {
       const res = await api.asUser().requestJira(route`/rest/api/3/changelog/bulkfetch`, {
         method: 'POST', headers: JSON_HEADERS,
         // Parent changes carry no fieldId in Jira's history, so they cannot be filtered server-side (measured 2026-12-11).
-        body: JSON.stringify({ issueIdsOrKeys: ids.slice(i, i + 1000), ...(fieldId === 'IssueParentAssociation' ? {} : { fieldIds: [fieldId] }), maxResults: 1000, ...(token ? { nextPageToken: token } : {}) })
+        // v31: no fieldId = every field (what-changed reads the whole history of the chosen items).
+        body: JSON.stringify({ issueIdsOrKeys: ids.slice(i, i + 1000), ...(!fieldId || fieldId === 'IssueParentAssociation' ? {} : { fieldIds: [fieldId] }), maxResults: 1000, ...(token ? { nextPageToken: token } : {}) })
       });
       if (!res.ok) throw new Error(`Jira would not share the history (${res.status})`);
       const body = await res.json();
@@ -2205,7 +2214,10 @@ async function fetchHistories(ids, fieldId, deadline = 0) {
       if (token && deadline && Date.now() > deadline) { Object.defineProperty(out, '__cut', { value: true, enumerable: false }); token = null; } // v26: page time budget
     } while (token);
   }
-  for (const k of Object.keys(out)) out[k].sort((a, b) => toMs(b.created) - toMs(a.created));
+  // v31d/v31e (Codex rounds 5-6 #3): Jira returns each item's history oldest first (pages in order). Changes made in the
+  // same millisecond keep exactly Jira's order (reversed, to newest first) - history ids are not used, since they can be
+  // opaque or repeat.
+  for (const k of Object.keys(out)) { const pos = new Map(out[k].map((h, i) => [h, i])); out[k].sort((a, b) => toMs(b.created) - toMs(a.created) || pos.get(b) - pos.get(a)); }
   return out;
 }
 
@@ -2250,6 +2262,7 @@ function beforeValue(src, it) {
 
 /** For one item: undo it, or say exactly why not. */
 function planRevert(src, histories, me, force = false) {
+  if (src.outside) return planRevertOutside(src, histories, force); // v30: changes made by anyone in a time window
   const field = undoFieldOf(src);
   const from = (src.firstAppliedAt || 0) - 5000, to = (src.lastAppliedAt || Date.now()) + 10 * 60 * 1000;
   const entries = (histories || []).map((h) => ({ h, it: (h.items || []).find((i) => (i.fieldId || i.field) === field) })).filter((x) => x.it);
@@ -2279,14 +2292,52 @@ function planRevert(src, histories, me, force = false) {
   return { skip: 'changed-later', by: newest.h.author || {} }; // someone changed this field AFTER the job: never overwrite their work without asking
 }
 
+/** v30: undo the changes to ONE field made in a time window (by anyone, or by one person: src.author, never stored).
+ *  The before-value is what the OLDEST matching change started from. Any change to that field after the window - or by
+ *  someone else after the first matching change - means the item changed again since: it is left alone and named. */
+function planRevertOutside(src, histories, force = false) {
+  const field = undoFieldOf(src);
+  const from = Number(src.firstAppliedAt) || 0, to = Number(src.lastAppliedAt) || Date.now();
+  const matches = (it) => (field === 'IssueParentAssociation' ? (it.field === 'IssueParentAssociation' || it.fieldId === 'parent') : String(it.fieldId || it.field || '') === String(field));
+  const entries = (histories || []).map((h) => ({ h, it: (h.items || []).find(matches) })).filter((x) => x.it); // newest first
+  const hit = (x) => toMs(x.h.created) >= from && toMs(x.h.created) <= to && (!src.author || (x.h.author || {}).accountId === src.author);
+  const oldest = entries.map((x, i) => (hit(x) ? i : -1)).filter((i) => i >= 0).pop();
+  if (oldest === undefined) return { skip: 'not-changed-by-job' };
+  const it = entries[oldest].it;
+  // v30d (Codex #1): labels put back only what the window itself added / removed (start = before the oldest matching change,
+  // end = after the newest one), so a label someone else adds while the undo runs is never wiped by a whole-set write.
+  const lastIt = entries[entries.findIndex(hit)].it;
+  const startSet = splitLabels(it.fromString), endSet = splitLabels(lastIt.toString);
+  const before = (src.kind || 'labels') === 'labels' ? { set: startSet, add: startSet.filter((l) => !endSet.includes(l)), remove: endSet.filter((l) => !startSet.includes(l)) }
+    : src.kind === 'priority' ? { id: it.from ? String(it.from) : null }
+    : src.kind === 'assignee' ? { accountId: it.from || null }
+    : src.kind === 'duedate' ? { date: it.from ? String(it.from).slice(0, 10) : null }
+    : src.kind === 'status' ? { id: it.from ? String(it.from) : null, name: it.fromString || null } // v30d (Codex #2): by ID
+    : src.kind === 'parent' ? { key: it.fromString || null } : null;
+  if (!before) return { skip: 'not-changed-by-job' };
+  before.shown = it.fromString || '(none)';
+  const since = entries.slice(0, oldest).filter((x) => !hit(x)); // changed again after: outside the window, or by someone else (the runner included)
+  // v30d (Codex #4): already back (changed and changed back inside the window, or put back since) - count it, write nothing.
+  if (isRevertTo(src, entries[0].it, before)) return { already: true, before };
+  if (!since.length) return { before };
+  if (force) return { before };
+  return { skip: 'changed-later', by: since[0].h.author || {} };
+}
+
+/** v30d: is an outside-undo label set back? The window's own adds gone and removes back (any other label may stay); a window
+ *  that added and removed nothing on net is back when the set equals where it started. */
+const labelsBack = (now, b) => ((b.add || []).length || (b.remove || []).length
+  ? (b.add || []).every((l) => now.includes(l)) && (b.remove || []).every((l) => !now.includes(l))
+  : sameLabelSet(now, b.set));
+const sameLabelSet = (a, b) => { const x = [...new Set((a || []).map(String))].sort(), y = [...new Set((b || []).map(String))].sort(); return x.length === y.length && x.every((v, i) => v === y[i]); };
 /** Does this history entry put the item back to the before-value? */
 function isRevertTo(src, it, b) {
   switch (src.kind || 'labels') {
-    case 'labels': return splitLabels(it.toString).includes(b.label) === (b.op === 'add');
+    case 'labels': return b.set ? labelsBack(splitLabels(it.toString), b) : splitLabels(it.toString).includes(b.label) === (b.op === 'add');
     case 'priority': return String(it.to) === String(b.id);
     case 'assignee': return (it.to || null) === b.accountId;
     case 'duedate': return String(it.to || '').slice(0, 10) === String(b.date || '');
-    case 'status': return String(it.toString || '').toLowerCase() === String(b.name || '').toLowerCase();
+    case 'status': return b.id ? String(it.to || '') === String(b.id) : String(it.toString || '').toLowerCase() === String(b.name || '').toLowerCase();
     case 'parent': return (it.toString || null) === b.key;
     case 'text': return String(it.toString ?? '').replace(/\r\n?/g, '\n').trim() === String(b.text).replace(/\r\n?/g, '\n').trim();
     case 'sprint': { const f = sprintIds(it.from), t = sprintIds(it.to); return b.id ? t.includes(String(b.id)) : f.some((x) => !t.includes(x)) && t.every((x) => f.includes(x)); }
@@ -2298,14 +2349,17 @@ function isRevertTo(src, it, b) {
 /** Put one item back, as the user. */
 async function applyRevert(src, key, b, sink) {
   switch (src.kind || 'labels') {
-    case 'labels': return okOrRefused(await api.asUser().requestJira(route`/rest/api/3/issue/${key}`, { method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify({ update: { labels: [{ [b.op]: b.label }] } }) }));
+    case 'labels': return okOrRefused(await api.asUser().requestJira(route`/rest/api/3/issue/${key}`, { method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify(b.set ? { update: { labels: [...(b.remove || []).map((l) => ({ remove: l })), ...(b.add || []).map((l) => ({ add: l }))] } } : { update: { labels: [{ [b.op]: b.label }] } }) })); // v30d: per-label ops, never a whole-set write
     case 'priority': return b.id ? okOrRefused(await api.asUser().requestJira(route`/rest/api/3/issue/${key}`, { method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify({ fields: { priority: { id: b.id } } }) })) : 'refused:no-before';
     case 'assignee': return okOrRefused(await api.asUser().requestJira(route`/rest/api/3/issue/${key}/assignee`, { method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify({ accountId: b.accountId }) }));
     case 'duedate': return okOrRefused(await api.asUser().requestJira(route`/rest/api/3/issue/${key}`, { method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify({ fields: { duedate: b.date } }) }));
     case 'status': {
       if (!b.name) return 'refused:no-before';
-      const m = { value: { name: b.name } };
-      const r = await moveOne(m, key);
+      // v31d (Codex round 5 #2): an outside undo goes back only to a status Jira named by ID; without one it does nothing
+      // (no guessing by name, and never a two-step route).
+      if (src.outside && !b.id) return 'refused:no-status-id';
+      const m = { value: { name: b.name, ...(b.id ? { statusId: b.id } : {}) } }; // v30d: an outside undo goes back by status ID
+      const r = await moveOne(m, key); // v31c: an outside undo (statusId set) moves by a direct step only - see moveOne
       if (sink && m.nearest) sink.nearest = { ...(sink.nearest || {}), ...m.nearest };
       if (sink && m.viaSteps) sink.viaSteps = (sink.viaSteps || 0) + m.viaSteps;
       return r;
@@ -2335,11 +2389,11 @@ async function confirmReverted(src, key, b) {
   if (!res.ok) return false;
   const f = ((await res.json()).fields || {})[field];
   switch (src.kind || 'labels') {
-    case 'labels': return (f || []).includes(b.label) === (b.op === 'add');
+    case 'labels': return b.set ? labelsBack(f || [], b) : (f || []).includes(b.label) === (b.op === 'add');
     case 'priority': return String((f || {}).id) === String(b.id);
     case 'assignee': return ((f || {}).accountId || null) === b.accountId;
     case 'duedate': return (f || null) === b.date;
-    case 'status': return String((f || {}).name || '').toLowerCase() === String(b.name || '').toLowerCase();
+    case 'status': return b.id ? String((f || {}).id || '') === String(b.id) : String((f || {}).name || '').toLowerCase() === String(b.name || '').toLowerCase();
     case 'parent': return ((f || {}).key || null) === b.key;
     case 'sprint': return b.id ? (f || []).some((s) => String(s.id) === String(b.id)) : !(f || []).some((s) => s.state !== 'closed');
     case 'component': case 'fixversion': return (f || []).some((x) => x.name === b.name) === (b.op === 'add');
@@ -2356,8 +2410,8 @@ async function undoReceipt(plan) {
     ? `Undone: ${plan.done || 0} of ${plan.total} comments from that job are removed (Jira confirmed each one).`
     : ['worklog', 'link', 'watch'].includes(plan.sourceKind)
     ? `Undone: ${plan.done || 0} of ${plan.total} ${{ worklog: 'work logs from that job are removed', link: 'links from that job are removed', watch: 'watch changes from that job are reversed' }[plan.sourceKind]} (Jira confirmed each one).`
-    : `Undone: ${plan.done || 0} of ${plan.total} ${plan.total === 1 ? 'item is' : 'items are'} back to what ${plan.total === 1 ? 'it was' : 'they were'} before the job (Jira's own history gave each before-value; I re-read every item after).`;
-  if (later.length) line += ` ${later.length} ${later.length === 1 ? 'was' : 'were'} changed after the job (by you or someone else), so I left ${later.length === 1 ? 'it' : 'them'} as ${later.length === 1 ? 'it is' : 'they are'} (${later.slice(0, 5).join(', ')}${later.length > 5 ? ', ...' : ''}).`;
+    : `Undone: ${plan.done || 0} of ${plan.total} ${plan.total === 1 ? 'item is' : 'items are'} back to what ${plan.total === 1 ? 'it was' : 'they were'} before ${(plan.source || {}).outside ? 'those changes' : 'the job'} (Jira's own history gave each before-value; I re-read every item after).`;
+  if (later.length) line += ` ${later.length} ${later.length === 1 ? 'was' : 'were'} changed ${(plan.source || {}).outside ? 'again after those changes' : 'after the job'} (by you or someone else), so I left ${later.length === 1 ? 'it' : 'them'} as ${later.length === 1 ? 'it is' : 'they are'} (${later.slice(0, 5).join(', ')}${later.length > 5 ? ', ...' : ''}).`;
   const apps = Object.entries(plan.laterApps || {});
   if (apps.length) line += ` ${apps.map(([k]) => k).slice(0, 5).join(', ')} ${apps.length === 1 ? 'was' : 'were'} changed back by ${[...new Set(apps.map(([, n]) => n))].join(', ')} (an app or automation account, not a person; if it is an automation rule, it may change them back again).`;
   if (notOurs) line += ` ${notOurs} were not changed by that job (nothing to undo).`;
@@ -2369,6 +2423,9 @@ async function undoReceipt(plan) {
   if (plan.total - plan.pos > 0) line += ` ${plan.total - plan.pos} not started yet.`;
   if (plan.throttled) line += ' Jira is limiting how fast requests can be made right now (its rate limit), so nothing more was undone in this step.'; // v29s
   if (refused) line += ` Jira refused ${refused} (${why}).`;
+  // v31d (Codex round 5 #2): Heavy Lifter's own refusal, said as such and with the items named.
+  const noId = plan.noStatusId || [];
+  if (noId.length) line += ` ${noId.length} could not be put back: Jira's history gives no ID for the earlier status, and Heavy Lifter does not guess a status by name (${noId.slice(0, 5).join(', ')}${noId.length > 5 ? ', ...' : ''}).`;
   return { receipt: line, finished: plan.pos >= plan.total && retry === 0 && !(plan.unconfirmed || []).length && !(plan.inflight || []).length, undone: plan.done || 0, changedLater: later.length, notChangedByJob: notOurs, unreadable: (plan.unreadable || []).length, refusedByJira: refused, unconfirmed: (plan.unconfirmed || []).length, stuck: (plan.stuck || []).length };
 }
 
@@ -2486,6 +2543,7 @@ async function undoJob(payload) {
       return { plan: `Undo that create job: remove the ${ids.length} work items it created (archived: hidden from searches, boards and lists - nothing is erased, and they can be brought back).${src.pos < src.total ? ` (${src.total - src.pos} lines of that job were never started - nothing to remove for them.)` : ''}${lostNote}`, planId: arand, next: `To go ahead, confirm and I will start it with dryRun false and planId ${arand}.` };
     }
     if (src.kind === 'delete') return { cannotUndo: 'That was a PERMANENT delete. Jira has no recycle bin, so it cannot be undone. (A normal "delete" with Heavy Lifter archives instead, which can be undone.)' };
+    if (src.kind === 'undo' && src.outside && String(payload.putBackChangedLater || '').toLowerCase() === 'true') return { ask: 'That undo put back changes made by others in a time window. To include the items changed again since, ask for a new undo-changes plan whose window covers those later changes too.' }; // v30b
     if (src.kind === 'undo' && String(payload.putBackChangedLater || '').toLowerCase() === 'true') return putBackAnywayPlan(fromId, src);
     if (src.kind === 'restore' || src.kind === 'undo') return { cannotUndo: 'That job was itself an undo/restore. To reverse it, ask for the original change again.' };
     const srcRand = planKey(fromId);
@@ -2540,7 +2598,8 @@ async function undoJob(payload) {
   plan.leaseUntil = Date.now() + LEASE_MS; plan.status = 'working'; plan.chunks = (plan.chunks || 0) + 1;
   plan.firstAppliedAt ||= Date.now(); plan.lastAppliedAt = Date.now(); // v24: the undo's own time window (the paper trail reads it)
   await savePlan(rand, plan);
-  const src = plan.source;
+  // v30: an outside undo's person rides in the planId; it goes into a COPY of the source, never into what is stored.
+  const src = plan.source && plan.source.outside ? { ...plan.source, author: (plan.value || {}).accountId || undefined } : plan.source;
   // A call that died mid-batch left items "in flight"; unconfirmed items get another look. Both are re-checked from Jira's
   // history (already back -> counted, still to do -> done now), so nothing is lost and nothing is applied twice.
   if ((plan.inflight || []).length || (plan.unconfirmed || []).length) {
@@ -2555,6 +2614,7 @@ async function undoJob(payload) {
   }
   try {
     const me = await myAccountId();
+
     let retryRounds = 0;
     while ((plan.pos < plan.total || (plan.retry || []).length) && Date.now() - startedAt < CHUNK_MS) {
       // Earlier temporary failures first, then the next part of the list.
@@ -2583,17 +2643,83 @@ async function undoJob(payload) {
           else plan.retry = [...(plan.retry || []), items[j].key];
         });
       } else {
-        const hist = await fetchHistories(items.map((x) => x.id), undoFieldOf(src));
-        const plans = items.map((x) => ({ x, p: planRevert(src, hist[x.id], me, !!plan.force) }));
-        const results = await Promise.all(plans.map(async ({ x, p }) => {
+        // v31b/v31c (Codex rounds 3-4): two undos of outside changes on the same items at once could each read the history
+        // before the other wrote, and the later write would replace the earlier one unseen. An outside undo takes a short
+        // lock on each item (create-only, so only one CALL can hold it) BEFORE reading its history and lets go after
+        // writing; an item another call holds goes back to be tried again. The lock carries its own expiry, 70 s - longer
+        // than any Forge call can run (55 s) - so a lock left by a call that died is taken over once it has expired (Forge
+        // may keep an expired key for a while), never waited on forever.
+        let mine = items;
+        const lockMark = randomBytes(6).toString('hex'); // this call only
+        const heldKey = new Map(); // item id -> the slot keys this call holds
+        if (src && src.outside) {
+          const got = await Promise.all(items.map((x) => takeItemLock(String(x.id), lockMark, rand)));
+          items.forEach((x, j) => { if (got[j]) heldKey.set(String(x.id), got[j]); });
+          mine = items.filter((x, j) => got[j]);
+          const held = items.filter((x, j) => !got[j]).map((x) => String(x.key));
+          if (held.length) plan.retry = [...new Set([...(plan.retry || []), ...held])];
+        }
+        const wroteNow = new Set(), freshMaybe = new Set(), refusedNow = new Set(), unsureNow = new Set(), pendFail = new Set(); // item IDS (v31g: keys can change)
+        let results = [];
+        try {
+        const hist = await fetchHistories(mine.map((x) => x.id), undoFieldOf(src));
+        const plans = mine.map((x) => ({ x, p: planRevert(src, hist[x.id], me, !!plan.force) }));
+        // v31d (Codex round 5 #5-#7): BEFORE writing, an outside undo marks the items it is about to write as "maybe
+        // written" and saves that - so a lost answer, a 5xx after Jira took the write, or the call being cut off can never
+        // read as "wrote nothing" later. A write Jira answered ok moves the item to plan.wrote.
+        if (src && src.outside) {
+          const going = plans.filter(({ p }) => !p.skip && !p.already).map(({ x }) => String(x.id)); // v31g (Codex round 8 #3): ids - a moved item gets a new key
+          const before = new Set(plan.wroteMaybe || []);
+          going.forEach((k) => { if (!before.has(k)) freshMaybe.add(k); });
+          if (going.length) { plan.wroteMaybe = [...new Set([...(plan.wroteMaybe || []), ...going])].slice(-5000); await savePlan(rand, plan); }
+          // v31h (Codex round 9 #1, #4): the "write pending" mark is saved BEFORE the write is sent - with its own expiry
+          // inside the value (Forge may keep an expired key readable for up to two days). If the mark cannot be saved, the
+          // write is not sent: the item is simply tried again later.
+          await Promise.all(going.map(async (id) => {
+            try { await kvs.set(`pend:item:${id}`, `${Date.now() + PEND_MS}|${rand}`, { ttl: { value: Math.ceil(PEND_MS / 1000), unit: 'SECONDS' } }); }
+            catch (e) { pendFail.add(id); }
+          }));
+        }
+        results = await Promise.all(plans.map(async ({ x, p }) => {
           try {
             if (p.skip) return { x, skip: p.skip, by: p.by };
             if (p.already) return { x, r: 'ok', ok: await confirmReverted(src, x.key, p.before) }; // our earlier undo already did it
-            const r = await applyRevert(src, x.key, p.before, plan);
-            if (r !== 'ok') return { x, r };
-            return { x, r, ok: await confirmReverted(src, x.key, p.before) };
+            if (pendFail.has(String(x.id))) return { x, r: 'retry:storage' }; // v31h: no pending mark, no write
+            let r;
+            try { r = await applyRevert(src, x.key, p.before, plan); } catch (e) { unsureNow.add(String(x.id)); throw e; } // outcome not known
+            if (r !== 'ok') { if (String(r).startsWith('refused')) refusedNow.add(String(x.id)); else unsureNow.add(String(x.id)); return { x, r }; } // a refusal = nothing written; anything else = not known
+            wroteNow.add(String(x.id)); // v31b (Codex round 3 #6): recorded before the read-back, which can still fail
+            return { x, r, wrote: true, ok: await confirmReverted(src, x.key, p.before) };
           } catch (e) { return { x, r: 'retry:network' }; } // one item failing never misreports its neighbours
         }));
+        } finally {
+          if (src && src.outside) {
+            if (wroteNow.size) { // recorded before the locks are let go (round 5 #7)
+              plan.wrote = [...new Set([...(plan.wrote || []), ...wroteNow])].slice(-5000);
+              // v31j (Codex round 11): the "maybe" mark comes off only for a write answered ok with NO earlier unknown
+              // outcome on the item - otherwise a later attempt would look fresh and could clear the pending mark of an
+              // earlier request that may still land.
+              plan.wroteMaybe = (plan.wroteMaybe || []).filter((k) => !(wroteNow.has(k) && freshMaybe.has(k)));
+            }
+            // v31e (Codex round 6 #7): a write refused (by Jira, or by Heavy Lifter before sending) wrote nothing - this
+            // attempt's "maybe" mark comes off (an earlier attempt's stays).
+            if (refusedNow.size) plan.wroteMaybe = (plan.wroteMaybe || []).filter((k) => !(refusedNow.has(k) && freshMaybe.has(k)));
+            // v31g/v31h (Codex rounds 8-9): the "write pending" mark (saved before the write) comes off ONLY when the item is
+            // settled: this attempt's write was answered ok, or it was refused and no earlier attempt of this undo left an
+            // unknown outcome on it. A failed read, a later refusal or a skip never clears an earlier unknown write.
+            const pendKey = (id) => `pend:item:${id}`;
+            await Promise.all(mine.map(async (x) => {
+              const id = String(x.id);
+              // v31i (Codex round 10 #1): a success or a refusal settles only THIS attempt. If an earlier attempt of this undo
+              // left an unknown outcome on the item, that earlier request may still land - its mark stays until it expires.
+              const settled = freshMaybe.has(id) && (wroteNow.has(id) || refusedNow.has(id));
+              if (!settled) return;
+              const held = await kvs.get(pendKey(id)).catch(() => undefined);
+              if (held !== undefined && held !== null && String(held).split('|')[1] === rand) await kvs.delete(pendKey(id)).catch(() => {});
+            }));
+            await Promise.all(mine.map((x) => dropItemLock(heldKey.get(String(x.id)), lockMark)));
+          }
+        }
         for (const o of results) {
           if (o.skip === 'changed-later') {
             plan.later.push(o.x.key);
@@ -2601,8 +2727,16 @@ async function undoJob(payload) {
             if ((o.by || {}).accountType === 'app') plan.laterApps = { ...(plan.laterApps || {}), [o.x.key]: String(o.by.displayName || 'a Jira automation').slice(0, 60) };
           }
           else if (o.skip) plan.notOurs++;
-          else if (o.r === 'ok') { if (o.ok) plan.done++; else plan.unconfirmed.push(o.x.key); }
-          else if (o.r.startsWith('refused')) addRefusal(plan, 'refused', o.x.key, o.r);
+          else if (o.r === 'ok') {
+            if (o.ok) plan.done++; else plan.unconfirmed.push(o.x.key);
+            // v30e/v31b: which items an outside undo actually WROTE (keys only) is recorded above, even when the read-back
+            // fails, so its changes page never credits it with someone else's edit on an item it left as it was.
+          }
+          else if (o.r === 'refused:no-status-id') plan.noStatusId = [...new Set([...(plan.noStatusId || []), String(o.x.key)])].slice(0, 5000); // v31d: our refusal, not Jira's
+          else if (o.r.startsWith('refused')) {
+            addRefusal(plan, 'refused', o.x.key, o.r);
+            if (src && src.outside) plan.refusedIds = [...new Set([...(plan.refusedIds || []), String(o.x.id)])].slice(-5000); // v31i: by item id
+          }
           else plan.retry = [...(plan.retry || []), o.x.key];
         }
       }
@@ -2628,12 +2762,295 @@ async function undoJob(payload) {
     console.log(`[heavy-lifter] undo plan=${rand} source=${plan.sourceKind} pos=${plan.pos}/${plan.total} done=${plan.done} later=${plan.later.length} notOurs=${plan.notOurs} refused=${(plan.refused || []).length} status=${plan.status} ms=${Date.now() - startedAt}`);
   }
   const r = plan.lastReceipt;
-  const leftAlone = (r.changedLater || 0) + (r.refusedByJira || 0) + (r.stuck || 0) + (r.unreadable || 0);
-  const offer = r.changedLater && !plan.force ? ` The ${r.changedLater} changed after the job can still be put back: if the user wants that, call undo-job with fromPlanId ${planId} and putBackChangedLater true - it first shows each one (what it is now and who changed it) and changes nothing until they confirm.` : '';
+  const leftAlone = (r.changedLater || 0) + (r.refusedByJira || 0) + (r.stuck || 0) + (r.unreadable || 0) + ((plan.noStatusId || []).length);
+  const offer = r.changedLater && !plan.force && !(plan.source || {}).outside ? ` The ${r.changedLater} changed after the job can still be put back: if the user wants that, call undo-job with fromPlanId ${planId} and putBackChangedLater true - it first shows each one (what it is now and who changed it) and changes nothing until they confirm.` : '';
   return { planId, ...r, next: (r.finished ? (leftAlone ? `Finished what can be undone: ${leftAlone} item(s) could not be put back (named above).` : 'Finished.') : plan.throttled ? 'Jira asked me to slow down. Wait a minute or two, then say "continue" - nothing is lost; the undo picks up where it stopped.' : `More remain. Say "continue" and I will do the next part.`) + offer };
 }
 
 export async function undoJobAction(payload) { return undoJob(payload); }
+
+// v30: plan an undo of changes made OUTSIDE Heavy Lifter (or by anyone) - see planRevertOutside.
+const OUTSIDE_KINDS = { labels: 'labels', label: 'labels', priority: 'priority', assignee: 'assignee', 'due date': 'duedate', duedate: 'duedate', due: 'duedate', status: 'status', parent: 'parent' };
+const OUTSIDE_WORDS = { labels: 'labels', priority: 'priority', assignee: 'assignee', duedate: 'due date', status: 'status', parent: 'parent' };
+const OUTSIDE_MAX = 1000;
+/** "3" / "3h" / "90 minutes" / "2 days" ago, or an exact time WITH its time zone. Anything else: null (we ask). */
+function parseWhen(raw, now) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (!s) return null;
+  const m = /^(\d+(?:\.\d+)?)\s*(m|min|mins|minutes?|h|hr|hrs|hours?|d|days?)?(?:\s+ago)?$/.exec(s);
+  if (m) {
+    const n = Number(m[1]); const u = (m[2] || 'h')[0];
+    const ms = n * (u === 'm' ? 60000 : u === 'd' ? 86400000 : 3600000);
+    return Number.isFinite(ms) && ms <= 3650 * 86400000 ? now - ms : null; // v30d (Codex #9): at most 10 years back
+  }
+  // v30d (Codex #9): a real calendar time only (Feb 30 is asked about, never turned into March 2).
+  const d = /^(\d{4})-(\d\d)-(\d\d)t(\d\d):(\d\d)(?::(\d\d)(\.\d+)?)?(z|[+-]\d\d:?\d\d)$/.exec(s);
+  if (d) {
+    const [y, mo, day, hh, mi, ss] = [d[1], d[2], d[3], d[4], d[5], d[6] || '0'].map(Number);
+    const dim = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+    if (mo < 1 || mo > 12 || day < 1 || day > dim || hh > 23 || mi > 59 || ss > 59) return null;
+    const t = Date.parse(String(raw).trim());
+    return Number.isFinite(t) ? t : null;
+  }
+  return null;
+}
+/** v30d/v30e: the ids of every item a query matches, page after page (Jira may return fewer than asked), up to max+1.
+ *  A cursor that does not move, or an empty page that still points onward, stops it ({ stuck: true }) - never a loop. */
+async function searchIdsUpTo(jql, max) {
+  const ids = [];
+  let token, pages = 0;
+  do {
+    const body = await searchPage(jql, ['id'], max + 1 - ids.length, token);
+    ids.push(...(body.issues || []).map((i) => String(i.id)));
+    const prev = token; token = body.nextPageToken;
+    if (token && (token === prev || !(body.issues || []).length || ++pages > 200)) return { stuck: true, ids };
+  } while (token && ids.length <= max);
+  return { ids };
+}
+/** v30e: a short tag made from an account (never the account itself), the same in every call: tells apart two people
+ *  with the same display name ("Sam Lee [3f9a]"). Shown in answers only; never stored. */
+const personTag = (acc, n = 4) => createHash('sha256').update(`hl-person:${acc}`).digest('hex').slice(0, n);
+/** v31b (Codex round 3 #1, #8): the label each person is shown with. A unique display name stays as it is. People who
+ *  share one get "Name [tag]" with the SHORTEST tag (4, 8, 12 or 16 characters) that is unique among them and is not
+ *  anybody's real display name - so a tag never collides with another tag or with a real person called "Sam Lee [11a6]". */
+function personLabels(people) {
+  const label = new Map(), real = new Set([...people.values()].map((n) => n.toLowerCase()));
+  const byName = new Map(); // v31c (Codex round 4 #10): a Map - a person called "Constructor" is just a name
+  for (const [acc, n] of people) { const k = n.toLowerCase(); if (!byName.has(k)) byName.set(k, []); byName.get(k).push([acc, n]); }
+  for (const list of byName.values()) {
+    if (list.length === 1) { label.set(list[0][0], list[0][1]); continue; }
+    const fits = (len) => { const ts = list.map(([acc, n]) => `${n} [${personTag(acc, len)}]`.toLowerCase()); return new Set(ts).size === ts.length && ts.every((x) => !real.has(x)); };
+    // v31c (Codex round 4 #3): grow the tag up to the whole hash (64) - the 16-character cap could still collide.
+    let len = 4;
+    while (len < 64 && !fits(len)) len += 4;
+    // v31d (Codex round 5 #4): if even the whole hash collides (other accounts' display names copy every tag), no tag is
+    // offered at all: these people cannot be picked out safely by name, and nothing suggests they can (null label).
+    if (!fits(len)) { for (const [acc] of list) label.set(acc, null); continue; }
+    for (const [acc, n] of list) label.set(acc, `${n} [${personTag(acc, len)}]`);
+  }
+  return label;
+}
+/** v31e (Codex round 6 #1, #2, #4): the item lock for outside undos, built ONLY on Forge storage's atomic create-only
+ *  set (no search: Forge's key search is only eventually consistent, so it cannot prove nobody else holds a lock).
+ *  Time is cut into one-minute slots. A call claims every slot its lock could still be held in - from now until 60 s
+ *  from now (Forge stops any call at 55 s) - as "lock:item:<id>:<slot>". Two calls whose locks overlap in time always
+ *  share a slot, so only one of them can create that key: the other lets go of what it took and the item is tried
+ *  again later. A call that dies only blocks the minute or two of its own slots; nothing ever needs to be cleaned up
+ *  for the next call (older slots are never used again; the keys expire on their own). Returns the keys held, or null. */
+// v31f (Codex round 7 #1, #2): the claim reaches 120 s ahead - twice Forge's 55 s call limit - as margin for a write Jira
+// commits late and for clocks that differ between Forge hosts. This makes overlap very unlikely; it is not a guarantee
+// (Jira has no "change only if unchanged" write, and no clock-based lock can rule out a write Jira commits minutes late).
+const ITEM_SLOT_MS = 60000, ITEM_HOLD_MS = 120000, PEND_MS = 3600000;
+/** v31g/v31h: is another undo's write on this item still pending (outcome not known, mark not expired)? A storage error
+ *  counts as pending. The expiry is read from the value, not trusted to Forge's TTL. */
+async function foreignPending(id, owner) {
+  let v;
+  try { v = await kvs.get(`pend:item:${id}`); } catch (e) { return true; }
+  if (v === undefined || v === null) return false;
+  const [exp, who] = String(v).split('|');
+  return who !== owner && Number(exp) > Date.now();
+}
+async function takeItemLock(id, mark, owner) {
+  if (await foreignPending(id, owner)) return null;
+  const now = Date.now(), first = Math.floor(now / ITEM_SLOT_MS), last = Math.floor((now + ITEM_HOLD_MS) / ITEM_SLOT_MS);
+  const taken = [];
+  for (let s = first; s <= last; s++) {
+    const key = `lock:item:${id}:${s}`;
+    try { await kvs.set(key, mark, { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: 300, unit: 'SECONDS' } }); taken.push(key); }
+    catch (e) { await Promise.all(taken.map((k) => kvs.delete(k).catch(() => {}))); return null; } // held by another call (or storage failed): back off
+  }
+  // v31h (Codex round 9 #3): checked again AFTER the slots are held - another undo may have marked a pending write between
+  // the first check and now.
+  if (await foreignPending(id, owner)) { await Promise.all(taken.map((k) => kvs.delete(k).catch(() => {}))); return null; }
+  return taken;
+}
+async function dropItemLock(keys, mark) {
+  for (const key of keys || []) {
+    const held = await kvs.get(key).catch(() => undefined);
+    if (held === mark) await kvs.delete(key).catch(() => {}); // only our own keys
+  }
+}
+const utcText = (t) => `${new Date(t).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+async function undoChangesAction(payload) {
+  const jql = String(payload.jql || '').trim();
+  const kind = OUTSIDE_KINDS[String(payload.field || '').trim().toLowerCase()];
+  const now = Date.now();
+  if (!jql) return { ask: 'Which work items should I put back? Give a project or some work item keys.' };
+  if (!kind) return { ask: 'Which field should I put back? I can put back labels, priority, assignee, due date, status or parent.' };
+  const since = parseWhen(payload.since, now);
+  if (since === null) return { ask: 'From when? Say how long ago the changes started (for example 3 hours or 2 days), or give an exact time with its time zone.' };
+  const untilRaw = payload.until ? parseWhen(payload.until, now) : now;
+  // v30e: a window never ends in the future - the undo's own writes come later and must never count as changes to undo.
+  const until = untilRaw === null ? null : Math.min(untilRaw, now);
+  // v31c (Codex round 4 #4): both ends are inclusive, so a window may be a single instant (what-changed's one-change groups).
+  if (until === null || until < since) return { ask: 'Until when? It cannot be before the start (leave it out to mean up to now).' };
+  const word = OUTSIDE_WORDS[kind];
+  // v30d (Codex #6): follow every page until the end or past the limit; v30e: a cursor that does not move stops it.
+  const found = await searchIdsUpTo(jql, OUTSIDE_MAX);
+  if (found.stuck) return { retryLater: 'Jira\'s search did not move on to its next page, so I stopped before planning anything. Nothing was changed. Ask again in a moment.' };
+  const ids = found.ids;
+  if (!ids.length) return { nothingToDo: 'No work items match that query, so nothing was planned and nothing changed.' };
+  if (ids.length > OUTSIDE_MAX) return { ask: `That query matches more than ${OUTSIDE_MAX} work items. Narrow it (for example to one project, or items updated in that time) and ask again.` };
+  const field = UNDO_FIELD[kind];
+  const hist = await fetchHistories(ids, field, Date.now() + 8000);
+  if (hist.__cut) return { retryLater: 'Jira took too long to share the history of that many items. Narrow the query, or ask again in a moment. Nothing was changed.' };
+  const src = { kind, outside: true, firstAppliedAt: since, lastAppliedAt: until };
+  // Who changed that field on these items in that window - the ONLY people a name is matched against.
+  const changers = new Map(), firstItem = new Map();
+  let anyChange = 0, named = 0; // v30d (Codex #8): a change whose author Jira does not name still counts as a change
+  for (const id of ids) for (const x of hist[id] || []) {
+    const t = toMs(x.created);
+    if (t < since || t > until) continue;
+    if (!(x.items || []).some((it) => (field === 'IssueParentAssociation' ? (it.field === 'IssueParentAssociation' || it.fieldId === 'parent') : String(it.fieldId || it.field || '') === field))) continue;
+    anyChange++;
+    const a = x.author || {};
+    if (a.accountId) { named++; changers.set(a.accountId, String(a.displayName || 'someone')); if (!firstItem.has(a.accountId)) firstItem.set(a.accountId, id); }
+  }
+  // v30e/v31b: two people with the same display name are told apart by a tag made from the account (personLabels), so
+  // "Sam Lee [3f9a]" names the same person in every call, whoever else changed things meanwhile.
+  const label0 = personLabels(changers);
+  // v31d: a person with no safe tag (null) is shown by name, marked as not selectable by name.
+  const label = new Map([...label0].map(([acc, l]) => [acc, l === null ? `${changers.get(acc)} (cannot be picked out by name)` : l]));
+  const unnamed = anyChange > named;
+  const whoList = () => [...[...changers.keys()].map((acc) => label.get(acc)).slice(0, 8), ...(unnamed ? ['someone Jira does not name'] : [])].join(', ');
+  if (!anyChange) return { nothingToDo: `Nobody changed the ${word} on those work items between ${utcText(since)} and ${utcText(until)}, so there is nothing to put back. Nothing was changed.` };
+  let person = null;
+  const want = String(payload.person || '').trim();
+  if (want) {
+    const low = want.toLowerCase();
+    let pick;
+    // v31b (Codex round 3 #1): a real display name always wins - someone actually called "Me" or "Sam Lee [11a6]" is that
+    // person; "me" means the user only when nobody who changed these items is called that.
+    const realName = [...changers].filter(([, n]) => n.toLowerCase() === low);
+    if (/^(me|myself|i)$/.test(low) && !realName.length) { const me = await myAccountId(); pick = changers.has(me) ? [[me, changers.get(me)]] : []; }
+    else {
+      const all = [...changers].map(([acc]) => [acc, label.get(acc)]);
+      // "Sam Lee [3f9a]": the tag picks that account even when no one else by that name changed things in this window.
+      const tm = /^(.*?)\s*\[([0-9a-f]{4,64})\]$/.exec(low);
+      const tagged = !realName.length && tm ? all.filter(([acc]) => personTag(acc, tm[2].length) === tm[2] && changers.get(acc).toLowerCase() === tm[1].trim()) : [];
+      const exact = realName.length ? realName.map(([acc]) => [acc, label.get(acc)]) : tagged;
+      pick = exact.length ? exact : all.filter(([acc]) => { const n = changers.get(acc).toLowerCase(); return n.split(/\s+/).includes(low) || n.startsWith(low); });
+    }
+    if (!pick.length) return { nothingToDo: `${want} did not change the ${word} on those work items in that time. Who did: ${whoList()}. Nothing was changed.` };
+    if (pick.length > 1) {
+      const ex = new Map((await resolveRefs(pick.map(([acc]) => firstItem.get(acc)))).map((x) => [String(x.id), x.key]));
+      return { ask: `More than one person matches "${want}": ${pick.map(([acc, n]) => `"${n}" (for example on ${ex.get(String(firstItem.get(acc))) || 'one of them'})`).join(', ')}. Which one? Give the name exactly as shown, including its [tag] if it has one.` };
+    }
+    person = { accountId: pick[0][0], displayName: changers.get(pick[0][0]) };
+  }
+  const probe = person ? { ...src, author: person.accountId } : src;
+  const targets = [], previewIds = [];
+  let later = 0, already = 0;
+  for (const id of ids) {
+    const p = planRevertOutside(probe, hist[id], false);
+    if (p.skip === 'not-changed-by-job') continue;
+    targets.push(id);
+    if (p.skip === 'changed-later') later++;
+    else if (p.already) already++;
+    else if (previewIds.length < 5) previewIds.push([id, p.before.shown]);
+  }
+  if (!targets.length) return { nothingToDo: `${person ? person.displayName : 'Nobody'} changed the ${word} on those work items in that time, so there is nothing to put back. Nothing was changed.` };
+  const keys = new Map((await resolveRefs(previewIds.map(([id]) => id))).map((x) => [String(x.id), x.key]));
+  const preview = previewIds.map(([id, shown]) => `${keys.get(id) || id}: ${word} back to ${shown}`);
+  const toPut = targets.length - later - already;
+  const rand = randomBytes(8).toString('hex');
+  for (let n = 0; n * SHARD < targets.length; n++) await saveShard(rand, n, targets.slice(n * SHARD, (n + 1) * SHARD));
+  // The person rides in the planId; storage keeps only a one-way fingerprint (no account id, no name).
+  const salt = randomBytes(12).toString('base64url');
+  const newPlanId = person ? `${rand}.${toToken({ a: person.accountId, n: person.displayName, s: salt })}` : rand;
+  await savePlan(newPlanId, { mode: 'undo', kind: 'undo', sourceKind: kind, outside: true, source: src,
+    ...(person ? { value: { fingerprint: fingerprint(salt, person.accountId) } } : {}),
+    total: targets.length, pos: 0, done: 0, later: [], notOurs: 0, refused: [], retry: [], unconfirmed: [], refuseReasons: {}, chunks: 0, status: 'planned', createdAt: new Date().toISOString() });
+  const who = person ? `${person.displayName}'s changes` : 'every change to it';
+  return {
+    plan: `Put back the ${word} on ${toPut} work item(s) to what each had before ${utcText(since)}, undoing ${who} up to ${utcText(until)}, from Jira's own history.${person ? '' : ` Changed in that time by: ${whoList()}.`}${later ? ` ${later} were changed again since, so they will be left alone and named.` : ''}${already ? ` ${already} are already back.` : ''}`,
+    planId: newPlanId, preview, sample: preview.map((l) => l.split(':')[0]),
+    note: 'This puts back changes made by anyone (not only Heavy Lifter jobs). It is itself not undoable with "undo that" - to reverse it, ask for the change again.',
+    next: `To go ahead, confirm and I will start it with dryRun false and planId ${newPlanId}.`
+  };
+}
+
+// v31 WHAT CHANGED (BurstBack's lead was finding a burst of changes, then recovering it; undo-changes is the recovery, this
+// is the finding). Read-only: who changed which field on how many of the chosen items in a time window, newest bursts
+// first, with app/automation accounts marked - and, for each group Heavy Lifter can put back, the exact undo-changes
+// inputs. Names are shown in the answer only; nothing is stored. Up to 1000 items, every search page followed.
+const kindOfItem = (it) => {
+  if (it.field === 'IssueParentAssociation' || it.fieldId === 'parent') return 'parent';
+  const f = String(it.fieldId || it.field || '');
+  return ['labels', 'priority', 'assignee', 'duedate', 'status'].includes(f) ? f : null;
+};
+async function whatChangedRaw(payload) {
+  const jql = String(payload.jql || '').trim();
+  const now = Date.now();
+  if (!jql) return { ask: 'Which work items should I look at? Give a project or some work item keys.' };
+  const since = parseWhen(payload.since ?? '24h', now);
+  if (since === null) return { ask: 'From when? Say how long ago to start looking (for example 3 hours or 2 days), or give an exact time with its time zone.' };
+  const untilRaw = payload.until ? parseWhen(payload.until, now) : now;
+  const until = untilRaw === null ? null : Math.min(untilRaw, now); // v30e: a window never ends in the future
+  if (until === null || until < since) return { ask: 'Until when? It cannot be before the start (leave it out to mean up to now).' };
+  const wantKind = payload.field ? OUTSIDE_KINDS[String(payload.field).trim().toLowerCase()] : null;
+  if (payload.field && !wantKind) return { ask: 'Which field? labels, priority, assignee, due date, status or parent - or leave it out to see every field.' };
+  const found = await searchIdsUpTo(jql, OUTSIDE_MAX);
+  if (found.stuck) return { retryLater: 'Jira\'s search did not move on to its next page, so I stopped. Nothing was changed. Ask again in a moment.' };
+  const ids = found.ids;
+  if (!ids.length) return { nothingFound: 'No work items match that query. Nothing was changed.' };
+  if (ids.length > OUTSIDE_MAX) return { ask: `That query matches more than ${OUTSIDE_MAX} work items. Narrow it (for example to one project, or items updated in that time) and ask again.` };
+  const hist = await fetchHistories(ids, wantKind ? UNDO_FIELD[wantKind] : null, Date.now() + 8000);
+  if (hist.__cut) return { retryLater: 'Jira took too long to share the history of that many items. Narrow the query, or ask again in a moment. Nothing was changed.' };
+  // One group per (who, field). A change with no named author is grouped as "someone Jira does not name".
+  const groups = new Map();
+  for (const id of ids) for (const x of hist[id] || []) {
+    const t = toMs(x.created);
+    if (t < since || t > until) continue;
+    const a = x.author || {};
+    for (const it of x.items || []) {
+      const kind = kindOfItem(it);
+      if (wantKind && kind !== wantKind) continue;
+      const fieldName = kind ? OUTSIDE_WORDS[kind] : String(it.field || it.fieldId || 'a field');
+      const key = `${a.accountId || '?'}|${kind || 'other:' + String(it.fieldId || it.field || '')}`; // v31b (Codex round 3 #9): two custom fields with one name stay apart
+      const g = groups.get(key) || { acc: a.accountId || null, name: String(a.displayName || 'someone'), app: a.accountType === 'app', kind, fieldName, items: new Set(), n: 0, first: t, last: t };
+      g.items.add(id); g.n++; g.first = Math.min(g.first, t); g.last = Math.max(g.last, t);
+      groups.set(key, g);
+    }
+  }
+  if (!groups.size) return { nothingFound: `Nobody changed ${wantKind ? `the ${OUTSIDE_WORDS[wantKind]}` : 'anything'} on those ${ids.length} work item(s) between ${utcText(since)} and ${utcText(until)}. Read-only: nothing was changed.` };
+  const list = [...groups.values()].sort((g, h) => h.items.size - g.items.size || h.last - g.last);
+  const shown = list.slice(0, 10);
+  const keyOf = new Map((await resolveRefs([...new Set(shown.flatMap((g) => [...g.items].slice(0, 3)))])).map((x) => [String(x.id), x.key]));
+  // The undo inputs for a group: its own time span (a second either side). Two people with the same display name in
+  // this answer are told apart by personTag (from the account, the same in every call); undo-changes accepts that tag.
+  const plabel = personLabels(new Map(list.filter((g) => g.acc).map((g) => [g.acc, g.name])));
+  const labelOf = (g) => (plabel.has(g.acc) ? plabel.get(g.acc) : g.name); // null = cannot be picked out safely (round 5 #4)
+  const undo = [], rows = [];
+  const lines = shown.map((g) => {
+    const who = g.acc ? (labelOf(g) || g.name) : 'someone Jira does not name';
+    const span = g.last - g.first;
+    const when = span < 60000 ? `at ${utcText(g.first)}` : `between ${utcText(g.first)} and ${utcText(g.last)}`;
+    const keys = [...g.items].slice(0, 3).map((id) => keyOf.get(id) || id).join(', ');
+    let line = `${who}${g.app ? ' (an app or automation account, not a person)' : ''} changed the ${g.fieldName} on ${g.items.size} work item(s), ${g.n} change(s) ${when}. For example: ${keys}${g.items.size > 3 ? ', ...' : ''}.`;
+    if (g.kind) {
+      // v31b/v31c (Codex rounds 3-4): exactly the group's own span, first change to last change (undo-changes reads both
+      // ends inclusively) - so the inputs cannot sweep in the same person's changes just outside what this answer shows.
+      const s = g.first, u = g.last;
+      if (g.acc && labelOf(g) === null) { line += ' Heavy Lifter cannot pick out this person safely (other accounts\' names copy their tag), so it offers no undo for this group.'; rows.push({ text: line, undo: null }); return line; }
+      const hint = { jql, field: OUTSIDE_WORDS[g.kind], since: new Date(s).toISOString(), until: new Date(u).toISOString(), ...(g.acc ? { person: labelOf(g) } : {}) };
+      undo.push(hint);
+      line += g.acc ? ' Heavy Lifter can put these back (undo-changes).' : ' Heavy Lifter can put back every change to this field in that time (undo-changes, no person - it cannot pick out an unnamed author).';
+      rows.push({ text: line, undo: hint }); // the recent-changes page puts a "Put back" button on this row
+    } else { line += ' Heavy Lifter cannot put this field back with undo-changes.'; rows.push({ text: line, undo: null }); }
+    return line;
+  });
+  return {
+    readOnly: true,
+    looked: `${ids.length} work item(s), ${utcText(since)} to ${utcText(until)}${wantKind ? `, ${OUTSIDE_WORDS[wantKind]} only` : ', every field'}.`,
+    groups: lines,
+    rows,
+    ...(list.length > shown.length ? { more: `${list.length - shown.length} smaller group(s) not shown. Ask about one field or a shorter time to see them.` } : {}),
+    undo,
+    next: undo.length ? 'To put a group back, plan undo-changes with that group\'s inputs exactly as given in undo (jql, field, since, until, and person if given), then show its card.' : 'Nothing here can be put back with undo-changes.',
+    note: 'Read-only: nothing was changed. Names come from Jira\'s history and are shown here only; Heavy Lifter does not store them.'
+  };
+}
 
 // =====================================================================================
 // v10 SPRINTS, RELEASES, SERVICE REQUESTS. One Jira object per job (a sprint, a version), or one request per line; each is
@@ -3676,6 +4093,41 @@ async function seesAnyOf(refs) {
 const winOf = (p) => [(p.firstAppliedAt || 0) - 5000, (p.lastAppliedAt || Date.now()) + 10 * 60 * 1000];
 
 /** Page backend: one page of a job's paper trail. payload = { job: <short id>, from: <item offset> }. Read-only. */
+/** v30d (Codex #5): one changes-page row for an undo of changes made by anyone. The undo's own entry is the first one AT or
+ *  AFTER the undo started (no lead slack: a change made a second before belongs to whoever made it) that puts the item back. */
+function outsideUndoRow(x, entries, src, p, end, cut) {
+  const ran = Number(p.firstAppliedAt) || 0;
+  // v30e/v31c (Codex rounds 2-4): only an item the undo actually wrote gets a row (plan.wrote / wroteMaybe hold keys only).
+  // The row says what is TRUE, not whose history entry is whose: how the field was when the undo started, how it is now,
+  // and - when the field changed more than once since the undo started - that someone else changed it too. (Picking "the
+  // undo's own entry" out of Jira's history by time was attacked and broken three times; the facts below cannot be.)
+  const sure = (p.wrote || []).includes(String(x.id)); // v31g: write records hold item IDS (a moved item keeps its id)
+  // v31e (Codex round 6 #5): write evidence is checked FIRST - an item the undo wrote (or may have written) gets its facts
+  // even if a later pass left it alone because someone changed it again.
+  if (!sure && !(p.wroteMaybe || []).includes(String(x.id))) return { key: x.key, note: (p.later || []).includes(String(x.key)) ? 'Changed again after those changes, so the undo left it alone.' : 'Already back, or left as it was: the undo wrote nothing to this item.' };
+  if (cut) return { key: x.key, note: 'Jira\'s history for this item could not be read in time - reload the page.' };
+  // v31e (round 6 #6): Jira's and Forge's clocks can differ a little - "since the undo started" allows 2 s either way.
+  // v31f (Codex round 7 #4): counted from the undo's own start. A change stamped within 2 s BEFORE the start may be on
+  // either side of it (Jira's and Forge's clocks differ a little): it is not counted, but the row says it exists.
+  const edge = entries.filter((e) => toMs(e.h.created) >= ran - 2000 && toMs(e.h.created) < ran);
+  const since = entries.filter((e) => toMs(e.h.created) >= ran); // newest first
+  const edgeNote = edge.length ? ` ${edge.length} change(s) were made within 2 seconds before the undo started; which side of the start they fall on is not certain.` : '';
+  // v31g (Codex round 8 #2): the 2 s band is never turned into facts - with nothing after the start, the row says so.
+  if (!since.length && edge.length) return { key: x.key, note: `No change is stamped after the undo started, but ${edge.length} change(s) are stamped within 2 seconds before it (Jira's and Forge's clocks differ a little, and history can lag): which of them, if any, was the undo's is not known - open the work item to see its value now.` };
+  if (!since.length) return { key: x.key, note: (sure ? 'The undo\'s change is not in Jira\'s history yet - reload the page in a moment.' : 'The undo started a change here but it was not confirmed, and Jira\'s history does not show a change since yet (it can lag): whether it landed is not known - open the work item to see its value now.') + edgeNote };
+  const s0 = since[since.length - 1]; // the oldest counted change (history is newest first)
+  const atStart = entries[entries.indexOf(s0) + 1]; // the change just before it: the value when the undo started
+  // v31h (Codex round 9 #5): with changes stamped in the 2 s band before the start, the value AT the start is not known.
+  const before = edge.length ? null : (atStart ? atStart.it.toString : s0.it.fromString);
+  // v31d (Codex round 5 #5-#7): a write that was started but never confirmed (lost answer, 5xx, call cut off) is NOT
+  // credited to the undo: the row gives the facts and says plainly whose changes they were is not known.
+  if (!sure) return { key: x.key, before: before === null ? '(not known)' : trailCut(before), after: trailCut(since[0].it.toString), at: toMs(since[since.length - 1].h.created), undoneAt: null, now: trailCut(entries[0].it.toString), changedLater: false,
+    note: `The undo started a change here but it was not confirmed. Since the undo started this field changed ${since.length} time(s); Heavy Lifter cannot tell whether one of those was its own.${edgeNote}` };
+  return { key: x.key, before: before === null ? '(not known)' : trailCut(before), after: trailCut(since[0].it.toString), at: toMs(since[since.length - 1].h.created), undoneAt: null, now: trailCut(entries[0].it.toString),
+    changedLater: since.length > 1 || (edge.length > 0 ? null : false),
+    ...(since.length > 1 ? { note: `Changed ${since.length} times since the undo started (the undo and someone else): "before" is how it was when the undo started, "after" is how it is now.${edgeNote}` } : edgeNote ? { note: edgeNote.trim() } : {}) };
+}
+
 export async function jobChanges(payload) {
   const rand = planKey(String((payload || {}).job || '').trim());
   if (!isJobRand(rand)) return { notFound: 'That is not a Heavy Lifter job id. Open this page from the link in a Heavy Lifter answer.' };
@@ -3698,9 +4150,18 @@ export async function jobChanges(payload) {
     : await changedRefs(rand, p);
   const refsAllRaw = refsAll;
   const refusedSet = new Set([...(p.refused || []), ...(p.skipKeys || [])].map(String));
+  // v31f/v31g (Codex rounds 7-8): an outside undo's item that it wrote (or may have written) - by ID - is never hidden as
+  // "refused" just because a later attempt on it was refused.
+  const writtenIds = new Set(kind === 'undo' && (p.source || {}).outside ? [...(p.wrote || []), ...(p.wroteMaybe || [])].map(String) : []);
+  for (const k of writtenIds) refusedSet.delete(k);
+  // v31i (Codex round 10 #2): for an outside undo the refused set is rebuilt from item IDS for the WHOLE job (not per page,
+  // not by key): an item refused at some point but written (or maybe written) is never counted as "not changed".
+  if (kind === 'undo' && (p.source || {}).outside) { refusedSet.clear(); for (const id of (p.refusedIds || []).map(String)) if (!writtenIds.has(id)) refusedSet.add(id); }
   if (!refsAll.some((r) => !refusedSet.has(String(r)))) return { notFound: 'This job changed no work items, so there is nothing to show.' }; // v27/v28b: nothing changed, or only refused
   const refs = refsAll.slice(from, from + TRAIL_PAGE);
-  const items = (refs.length ? await resolveRefs(refs) : []).filter((x) => !refusedSet.has(String(x.id)) && !refusedSet.has(String(x.key))); // v26: refused = not changed
+  const resolved = refs.length ? await resolveRefs(refs) : [];
+  for (const x of resolved) if (writtenIds.has(String(x.id))) refusedSet.delete(String(x.key)); // v31h (round 9 #7): a kept item is not counted as "refused" either
+  const items = resolved.filter((x) => writtenIds.has(String(x.id)) || (!refusedSet.has(String(x.id)) && !refusedSet.has(String(x.key)))); // v26: refused = not changed (v31g: unless written)
   const hidden = refs.length - items.length;
   // v25: someone who can open none of the job's items learns nothing about it (checked over the whole job, 1000 at a time).
   if (refsAll.length && !items.length && !(await seesAnyOf(refsAll))) return { notFound: 'You cannot open any of the work items in this job, so there is nothing to show you.' };
@@ -3753,6 +4214,7 @@ export async function jobChanges(payload) {
     const inWin = (e, w) => toMs(e.h.created) >= w[0] && toMs(e.h.created) <= w[1];
     // newest first: the OLDEST matching entry in the window is this job's own change. For an undo: the oldest change in
     // its window that is NEWER than the original job's own change (an undo run seconds after the job shares its slack).
+    if (isUndo && src.outside) return outsideUndoRow(x, entries, src, p, b, cut); // v30d/v31e: write evidence before "left alone"
     if (leftAlone.has(String(x.key)) || leftAlone.has(String(x.id))) return { key: x.key, note: 'Someone changed it after the job, so the undo left it alone.' };
     const origEnd = isUndo && src.firstAppliedAt ? entries.findLast((e) => inWin(e, winOf(src)) && isJobChange(match, e.it)) : null;
     const orig = origEnd ? chainStart(entries, origEnd, winOf(src)) : null;
@@ -3993,6 +4455,8 @@ export const planWatch = planOnly(bulkWatch);
 export const planEditText = planOnly(bulkEditText);
 export const planCreate = planOnly(bulkCreate);
 export const planUndoJob = planOnly(undoJobAction);
+export const planUndoChanges = planOnly(undoChangesAction); // v30
+export const whatChanged = friendly(whatChangedRaw); // v31: read-only
 export const planSprint = planOnly(sprintPlan);
 export const planRelease = planOnly(releasePlan);
 export const planRequest = planOnly(requestPlan);

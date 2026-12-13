@@ -283,14 +283,14 @@ function makeJira(opts = {}) {
         { id: '61', name: 'Mark as done', to: { name: 'Done' }, fields: { resolution: { required: true, name: 'Resolution', allowedValues: cfg.resolutions || [{ id: '1', name: 'Done' }, { id: '2', name: "Won't Do" }] }, ...((cfg.needsField || new Set()).has(it.key) ? { customfield_9: { required: true, name: 'Root cause', schema: { type: 'string' } } } : {}) } },
         { id: '11', name: 'Start', to: { name: 'In Progress' }, fields: {} },
         ...(cfg.backTo ? [{ id: '21', name: 'Reopen', to: { name: 'Open' }, fields: {} }] : [])];
-      if (opts.method !== 'POST') return ok({ transitions: list.map((x) => ({ ...x, to: { ...x.to, statusCategory: { key: CAT[String(x.to.name).toLowerCase()] || 'indeterminate' } } })) });
+      if (opts.method !== 'POST') return ok({ transitions: list.map((x) => ({ ...x, to: { ...x.to, id: x.to.id || x.to.name, statusCategory: { key: CAT[String(x.to.name).toLowerCase()] || 'indeterminate' } } })) });
       log.puts.push(it.key);
       if (refuse.has(it.key)) return no(403);
       const b = JSON.parse(opts.body); const t = list.find((x) => x.id === b.transition.id);
       if (!t) return no(400, 'bad transition');
       for (const [fid, f] of Object.entries(t.fields)) if (f.required && !(b.fields || {})[fid]) return no(400, 'field ' + fid + ' is required');
-      hist(it, 'status', it.status, it.status, t.to.name, t.to.name);
-      it.status = t.to.name; if (b.fields && b.fields.resolution) it.resolution = b.fields.resolution.id;
+      hist(it, 'status', it.statusId || it.status, it.status, t.to.id || t.to.name, t.to.name); // v30d: a status has an ID (default: its name)
+      it.status = t.to.name; it.statusId = t.to.id || t.to.name; if (b.fields && b.fields.resolution) it.resolution = b.fields.resolution.id;
       return ok204;
     }
     const cmk = p.match(/^\/rest\/api\/3\/issue\/([A-Z]+-\d+)\/comment\?orderBy=-created/);
@@ -353,6 +353,7 @@ function makeJira(opts = {}) {
       if ('priority' in f && (cfg.sticky || new Set()).has(it.key)) return ok204;
       if ('priority' in f) { const nv = ['Critical', 'High', 'Medium', 'Low'][Number(f.priority.id) - 1]; const was = it.priority; hist(it, 'priority', String(['Critical', 'High', 'Medium', 'Low'].indexOf(it.priority) + 1), it.priority, String(f.priority.id), nv); it.priority = nv;
         if ((cfg.bounce || new Set()).has(it.key)) { const s = { actor: cfg.actor, actorName: cfg.actorName, actorType: cfg.actorType }; Object.assign(cfg, { actor: 'app-auto', actorName: 'Automation for Jira', actorType: 'app' }); hist(it, 'priority', String(f.priority.id), nv, String(['Critical', 'High', 'Medium', 'Low'].indexOf(was) + 1), was); it.priority = was; Object.assign(cfg, s); } }
+      if ('labels' in f) { const was = [...it.labels].join(' '); it.labels = new Set(f.labels || []); hist(it, 'labels', null, was, null, [...it.labels].join(' ')); pending.push({ issue: it, labels: [...it.labels], visibleAt: log.searches + 3 }); } // v30
       if ('duedate' in f) { hist(it, 'duedate', it.duedate, it.duedate, f.duedate, f.duedate); it.duedate = f.duedate; }
       if (SF in f) {
         const sid = f[SF]; const sp = sid ? SPRINTS.find((s) => s.id === Number(sid)) : null;
@@ -461,7 +462,7 @@ function makeJira(opts = {}) {
     const one1 = p.match(/^\/rest\/api\/3\/issue\/([A-Z]+-\d+|\d+)\?fields=/);
     if (one1 && (!opts.method || opts.method === 'GET')) {
       const it = byRef(one1[1]); if (!it || it.gone) return no(404);
-      return ok({ key: it.key, fields: { project: { key: 'FAC' }, issuetype: { name: it.type }, labels: [...it.labels], priority: { id: String(['Critical', 'High', 'Medium', 'Low'].indexOf(it.priority) + 1), name: it.priority }, assignee: it.assignee || null, duedate: it.duedate || null, status: { name: it.status }, [SF]: (it.sprints || []).map((id) => SPRINTS.find((s) => s.id === id)), issuelinks: it.links || [], components: (it.components || []).map((n) => ({ name: n })), fixVersions: (it.fixVersions || []).map((n) => ({ name: n })), parent: it.parent ? { key: it.parent } : null, summary: it.summary || 's', description: it.description || null, reporter: { displayName: 'Pat Tester' }, created: '2026-12-01', updated: '2026-12-02', subtasks: (it.subtasks || []).map((k) => ({ key: k, fields: { summary: 'sub ' + k, status: { name: 'Open' } } })), comment: { total: it.comments.length, comments: it.comments.slice(0, 5).map((x) => ({ created: '2026-12-03', author: { displayName: 'Sam' }, body: x.body })) }, attachment: (it.attachments || []).map((x) => ({ id: x.id, filename: x.filename, mimeType: x.mimeType, size: x.size })), timetracking: {}, resolution: null } });
+      return ok({ key: it.key, fields: { project: { key: 'FAC' }, issuetype: { name: it.type }, labels: [...it.labels], priority: { id: String(['Critical', 'High', 'Medium', 'Low'].indexOf(it.priority) + 1), name: it.priority }, assignee: it.assignee || null, duedate: it.duedate || null, status: { name: it.status, id: it.statusId || it.status }, [SF]: (it.sprints || []).map((id) => SPRINTS.find((s) => s.id === id)), issuelinks: it.links || [], components: (it.components || []).map((n) => ({ name: n })), fixVersions: (it.fixVersions || []).map((n) => ({ name: n })), parent: it.parent ? { key: it.parent } : null, summary: it.summary || 's', description: it.description || null, reporter: { displayName: 'Pat Tester' }, created: '2026-12-01', updated: '2026-12-02', subtasks: (it.subtasks || []).map((k) => ({ key: k, fields: { summary: 'sub ' + k, status: { name: 'Open' } } })), comment: { total: it.comments.length, comments: it.comments.slice(0, 5).map((x) => ({ created: '2026-12-03', author: { displayName: 'Sam' }, body: x.body })) }, attachment: (it.attachments || []).map((x) => ({ id: x.id, filename: x.filename, mimeType: x.mimeType, size: x.size })), timetracking: {}, resolution: null } });
     }
     const stm = p.match(/^\/rest\/api\/3\/status\/(.+)$/);
     if (stm) { const nm = decodeURIComponent(stm[1]); const cat = CAT[nm.toLowerCase()]; return cat ? ok({ name: nm, statusCategory: { key: cat } }) : no(404); }
@@ -2779,6 +2780,515 @@ async function runCodexSuite(modulePath) {
   e.jira.request = real43;
   check('CX43 a rate-limited undo says Jira asked to slow down - never a silent "more remain"', r43.finished === false && /rate limit/.test(r43.receipt || '') && /slow down/.test(r43.next || '') && !/^More remain/.test(r43.next || ''), S(r43));
 
+  // CX46 v30 (2026-12-13: make it do what it says it can do): undo changes made by ANYONE. Sam (another user) adds
+  // a label to FAC-1 and FAC-3; Pat adds one to FAC-2 and, AFTER Sam, to FAC-3. "Undo Sam's label changes" -> FAC-1 back to
+  // its old set, FAC-2 untouched (Pat's), FAC-3 left alone and named (changed again after Sam); "Sam" alone resolves among
+  // the people who changed these items; Sam's account id is never stored. CONTROLS: 'outside-ignores-person',
+  // 'outside-overwrites-later', 'outside-stores-person' and 'label-set-ignored' must each FAIL CX46.
+  e = await v7Env(modulePath, { n: 4 });
+  const L46 = (k) => [...e.jira.issues.find((i) => i.key === k).labels].sort().join(',');
+  for (const k of ['FAC-1', 'FAC-2', 'FAC-3']) { const it46 = e.jira.issues.find((i) => i.key === k); it46.labels = new Set(['base']); if (it46.indexed) it46.indexed = new Set(['base']); }
+  const put46 = (k, add) => e.jira.request(`/rest/api/3/issue/${k}`, { method: 'PUT', body: JSON.stringify({ update: { labels: [{ add }] } }) }, 'user');
+  e.jira.cfg.actor = 'user-2'; e.jira.cfg.actorName = 'Sam Other';
+  await put46('FAC-1', 'bad46'); await put46('FAC-3', 'bad46');
+  delete e.jira.cfg.actor; delete e.jira.cfg.actorName;
+  await put46('FAC-2', 'pat46'); await put46('FAC-3', 'pat46');
+  // v30e: the mock stamps history a few ms in the FUTURE (to keep order), so "up to now" could cut a just-made change out
+  // of the window at random. AGE(env) moves every change made so far two minutes into the past instead (order kept) and
+  // returns undefined, so the window ends at "now" exactly as for a real user. (v30d pinned until a minute AHEAD instead -
+  // that let the undo's own writes fall inside the window and hid the CX50 control: Codex round 2 #8.)
+  const AGE = (env, ms = 120000) => { for (const it of env.jira.issues) for (const h of it.history || []) h.created = Number(h.created) - ms; return undefined; };
+  const p46 = await e.h.planUndoChanges({ jql: 'project = FAC', field: 'labels', since: '1h', until: AGE(e), person: 'Sam' }, e.ctx);
+  const r46 = p46 && p46.planId ? await go(e, p46) : {};
+  const stored46 = p46 && p46.planId ? String(globalThis.__kvsStore.get(`plan:${String(p46.planId).split('.')[0]}`) || '') : '';
+  check('CX46 undo of one person\'s changes (not a Heavy Lifter job): theirs put back, others\' kept, a later change left alone and named, no account id stored', !!(p46 && p46.planId) && /Sam Other's changes/.test(p46.plan || '') && L46('FAC-1') === 'base' && L46('FAC-2') === 'base,pat46' && L46('FAC-3') === 'bad46,base,pat46' && /FAC-3/.test(r46.receipt || '') && /again after those changes/.test(r46.receipt || '') && stored46.length > 0 && !stored46.includes('user-2') && !stored46.includes('Sam Other'), S({ p46: (p46 && (p46.plan || p46.ask || p46.nothingToDo)) || p46, r46: r46.receipt, l: [L46('FAC-1'), L46('FAC-2'), L46('FAC-3')], stored: stored46.slice(0, 200) }));
+
+  // CX47 v30: two people called Sam changed these items -> "Sam" is asked about (both named), never guessed; with no
+  // person, every change in the window is put back. CONTROL: 'first-sam-wins' must FAIL CX47.
+  e = await v7Env(modulePath, { n: 3 });
+  for (const k of ['FAC-1', 'FAC-2']) { const it47 = e.jira.issues.find((i) => i.key === k); it47.labels = new Set(); if (it47.indexed) it47.indexed = new Set(); }
+  const put47 = (k, add) => e.jira.request(`/rest/api/3/issue/${k}`, { method: 'PUT', body: JSON.stringify({ update: { labels: [{ add }] } }) }, 'user');
+  e.jira.cfg.actor = 'user-2'; e.jira.cfg.actorName = 'Sam Other'; await put47('FAC-1', 'a47');
+  e.jira.cfg.actor = 'user-3'; e.jira.cfg.actorName = 'Sam Lee'; await put47('FAC-2', 'b47');
+  delete e.jira.cfg.actor; delete e.jira.cfg.actorName;
+  const a47 = await e.h.planUndoChanges({ jql: 'project = FAC', field: 'labels', since: '1h', until: AGE(e), person: 'Sam' }, e.ctx);
+  const b47 = await e.h.planUndoChanges({ jql: 'project = FAC', field: 'labels', since: '1h', until: AGE(e) }, e.ctx);
+  const rb47 = b47 && b47.planId ? await go(e, b47) : {};
+  const L47 = (k) => [...e.jira.issues.find((i) => i.key === k).labels].join(',');
+  // ---- v30d: Codex's 9 findings on v30 (research/codex-v30-review.md), each with a broken-copy control ----
+  // Every undo-changes test ages the history it made (AGE above) right before planning.
+  const tryCall = async (f) => { try { return await f(); } catch (err) { return { __threw: String((err && err.message) || err) }; } };
+  const setLabels = (env, keys, set) => { for (const k of keys) { const it = env.jira.issues.find((i) => i.key === k); it.labels = new Set(set); if (it.indexed) it.indexed = new Set(set); } };
+  const asSam = async (env, f, id = 'user-2', name = 'Sam Other') => { env.jira.cfg.actor = id; env.jira.cfg.actorName = name; try { await f(); } finally { delete env.jira.cfg.actor; delete env.jira.cfg.actorName; } };
+  const addL = (env, k, add) => env.jira.request(`/rest/api/3/issue/${k}`, { method: 'PUT', body: JSON.stringify({ update: { labels: [{ add }] } }) }, 'user');
+  const remL = (env, k, remove) => env.jira.request(`/rest/api/3/issue/${k}`, { method: 'PUT', body: JSON.stringify({ update: { labels: [{ remove }] } }) }, 'user');
+  const labelsOf = (env, k) => [...env.jira.issues.find((i) => i.key === k).labels].sort().join(',');
+
+  // CX48 (Codex #1): Pat adds a label to FAC-1 between the undo reading history and writing. The undo removes only Sam's
+  // label, Pat's survives. CONTROL: 'labels-whole-set' must FAIL CX48.
+  let e48 = await v7Env(modulePath, { n: 2 });
+  setLabels(e48, ['FAC-1'], ['base']);
+  await asSam(e48, () => addL(e48, 'FAC-1', 'bad48'));
+  const p48 = await e48.h.planUndoChanges({ jql: 'project = FAC', field: 'labels', since: '1h', until: AGE(e48), person: 'Sam' }, e48.ctx);
+  const real48 = e48.jira.request; let raced48 = false;
+  e48.jira.request = async (p, o, m) => {
+    if (!raced48 && o && o.method === 'PUT' && p === '/rest/api/3/issue/FAC-1' && /bad48/.test(String(o.body || ''))) { raced48 = true; e48.jira.cfg.actor = 'user-4'; e48.jira.cfg.actorName = 'Pat Racer'; await real48(p, { method: 'PUT', body: JSON.stringify({ update: { labels: [{ add: 'keep48' }] } }) }, 'user'); delete e48.jira.cfg.actor; delete e48.jira.cfg.actorName; }
+    return real48(p, o, m);
+  };
+  const r48 = p48 && p48.planId ? await go(e48, p48) : {};
+  e48.jira.request = real48;
+  check('CX48 a label someone adds while the undo runs is kept (only the window\'s own label is removed)', raced48 && labelsOf(e48, 'FAC-1') === 'base,keep48' && r48.finished === true, S({ raced48, l: labelsOf(e48, 'FAC-1'), r48: r48.receipt, p48: p48 && (p48.plan || p48.ask || p48.nothingToDo) }));
+
+  // CX49 (Codex #2): Sam moved FAC-1 Open -> Done. Since then the old status (ID "Open") was renamed "Ready" and a DIFFERENT
+  // status is now called "Open". Undo goes back to the status with the old ID. CONTROL: 'status-by-name' must FAIL CX49.
+  let e49 = await v7Env(modulePath, { n: 2 });
+  e49.jira.cfg.workflow = { Open: [{ id: '61', name: 'Finish', to: { name: 'Done', id: 'done-id' }, fields: {} }], Done: [{ id: '71', name: 'To Open', to: { name: 'Open', id: 'other-id' }, fields: {} }, { id: '72', name: 'To Ready', to: { name: 'Ready', id: 'Open' }, fields: {} }], Ready: [] };
+  const i49 = e49.jira.issues.find((i) => i.key === 'FAC-1'); i49.status = 'Open';
+  await asSam(e49, () => e49.jira.request('/rest/api/3/issue/FAC-1/transitions', { method: 'POST', body: JSON.stringify({ transition: { id: '61' } }) }, 'user'));
+  const p49 = await e49.h.planUndoChanges({ jql: 'key = FAC-1', field: 'status', since: '1h', until: AGE(e49) }, e49.ctx);
+  const r49 = p49 && p49.planId ? await go(e49, p49) : {};
+  check('CX49 status goes back by its ID (renamed "Ready"), not to another status that now has the old name', i49.statusId === 'Open' && i49.status === 'Ready' && r49.finished === true && r49.undone === 1, S({ st: [i49.status, i49.statusId], r49: r49.receipt, p49: p49 && (p49.plan || p49.ask || p49.nothingToDo) }));
+
+  // CX50 (v31c, Codex rounds 2-4): Sam moved FAC-1 Open -> In Progress, and the workflow has NO direct step back to Open
+  // (only a two-step route via Reopened). An undo of outside changes never takes a two-step route: FAC-1 is left as it is,
+  // nothing is written, and the receipt names it. CONTROL: 'outside-two-step' must FAIL CX50.
+  let e50 = await v7Env(modulePath, { n: 2 });
+  e50.jira.cfg.workflow = WF;
+  e50.jira.issues.push({ id: '20150', key: 'FAC-150', labels: new Set(), indexed: new Set(), type: 'Task', status: 'Reopened', priority: 'Critical', duedate: null, comments: [], gone: false });
+  const i50 = e50.jira.issues.find((i) => i.key === 'FAC-1'); i50.status = 'Open';
+  await asSam(e50, () => e50.jira.request('/rest/api/3/issue/FAC-1/transitions', { method: 'POST', body: JSON.stringify({ transition: { id: '11' } }) }, 'user'));
+  const p50 = await e50.h.planUndoChanges({ jql: 'key = FAC-1', field: 'status', since: '1h', until: AGE(e50) }, e50.ctx);
+  const posts50 = e50.jira.log.puts.length;
+  const r50 = p50 && p50.planId ? await go(e50, p50) : {};
+  check('CX50 an outside status undo with no direct step back leaves the item as it is (no two-step route), writes nothing, and names it', i50.status === 'In Progress' && e50.jira.log.puts.length === posts50 && r50.finished === true && /FAC-1/.test(r50.receipt || '') && (r50.refusedByJira || 0) === 1, S({ st: i50.status, puts: [posts50, e50.jira.log.puts.length], r50: r50.receipt, refused: r50.refusedByJira }));
+
+  // CX51 (Codex #4): Sam added then removed a label on FAC-1 inside the window: it is already back - counted, nothing
+  // written. CONTROL: 'already-after-since' must FAIL CX51.
+  let e51 = await v7Env(modulePath, { n: 2 });
+  setLabels(e51, ['FAC-1'], ['base']);
+  await asSam(e51, async () => { await addL(e51, 'FAC-1', 'bad51'); await remL(e51, 'FAC-1', 'bad51'); });
+  const p51 = await e51.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', until: AGE(e51) }, e51.ctx);
+  const puts51 = e51.jira.log.puts.length;
+  const r51 = p51 && p51.planId ? await go(e51, p51) : {};
+  // v30e (Codex round 2 #5): after the undo (which wrote nothing), Pat edits FAC-1 and edits it back. The changes page must
+  // NOT credit the undo with Pat's edit. CONTROL: 'row-without-wrote' must FAIL CX51.
+  await asSam(e51, async () => { await addL(e51, 'FAC-1', 'manual51'); await remL(e51, 'FAC-1', 'manual51'); }, 'user-4', 'Pat Hand');
+  const t51 = p51 && p51.planId ? await e51.h.jobChanges({ job: String(p51.planId).split('.')[0] }) : {};
+  const row51 = ((t51 && t51.rows) || []).find((x) => x.key === 'FAC-1') || {};
+  check('CX51 changed and changed back inside the window = already back: counted, nothing written; the changes page never credits the undo with a later hand edit', /1 are already back/.test((p51 && p51.plan) || '') && e51.jira.log.puts.length === puts51 + 2 && labelsOf(e51, 'FAC-1') === 'base' && r51.finished === true && /wrote nothing/.test(String(row51.note || '')) && row51.before === undefined, S({ p51: p51 && (p51.plan || p51.ask || p51.nothingToDo), puts: [puts51, e51.jira.log.puts.length], r51: r51.receipt, row51 }));
+
+  // CX52 (Codex #5): the changes page of an outside undo shows the UNDO's own change (bad52 removed), never Sam's edit made
+  // seconds before the undo ran. CONTROL: 'outside-row-generic' must FAIL CX52.
+  // v30e (Codex round 2 #4): on FAC-2 Pat first added keep52, THEN Sam added bad52; "undo Sam's" removes only bad52, and
+  // its row shows exactly that write (before has bad52 and keep52, after keeps keep52).
+  let e52 = await v7Env(modulePath, { n: 3 });
+  setLabels(e52, ['FAC-1', 'FAC-2'], ['base']);
+  await asSam(e52, () => addL(e52, 'FAC-2', 'keep52'), 'user-4', 'Pat Hand');
+  await asSam(e52, async () => { await addL(e52, 'FAC-1', 'bad52'); await addL(e52, 'FAC-2', 'bad52'); });
+  const p52 = await e52.h.planUndoChanges({ jql: 'key in (FAC-1, FAC-2)', field: 'labels', since: '1h', until: AGE(e52, 2000), person: 'Sam' }, e52.ctx); // only 2 s back: Sam's edit is SECONDS before the undo runs
+  const r52 = p52 && p52.planId ? await go(e52, p52) : {};
+  const t52 = p52 && p52.planId ? await e52.h.jobChanges({ job: String(p52.planId).split('.')[0] }) : {};
+  const row52 = ((t52 && t52.rows) || []).find((x) => x.key === 'FAC-1') || {};
+  const row52b = ((t52 && t52.rows) || []).find((x) => x.key === 'FAC-2') || {};
+  check('CX52 changes page of an outside undo: each row is the undo\'s own write (FAC-1 bad52 removed; FAC-2 bad52 removed, Pat\'s keep52 kept)', r52.finished === true && /bad52/.test(String(row52.before || '')) && String(row52.after || '') === 'base' && row52.changedLater === false && /bad52/.test(String(row52b.before || '')) && String(row52b.after || '') === 'base keep52' && labelsOf(e52, 'FAC-2') === 'base,keep52', S({ row52, row52b, r52: r52.receipt }));
+
+  // CX53 (Codex #6): Jira returns the search one item per page: every page is followed, both items are put back.
+  // CONTROL: 'one-search-page' must FAIL CX53.
+  let e53 = await v7Env(modulePath, { n: 2 });
+  setLabels(e53, ['FAC-1', 'FAC-2'], ['base']);
+  await asSam(e53, async () => { await addL(e53, 'FAC-1', 'bad53'); await addL(e53, 'FAC-2', 'bad53'); });
+  const real53 = e53.jira.request;
+  e53.jira.request = async (p, o, m) => { if (p.startsWith('/rest/api/3/search/jql') && o && o.body) { const b = JSON.parse(o.body); if ((b.fields || []).length === 1 && b.fields[0] === 'id') b.maxResults = 1; return real53(p, { ...o, body: JSON.stringify(b) }, m); } return real53(p, o, m); };
+  const p53 = await e53.h.planUndoChanges({ jql: 'project = FAC', field: 'labels', since: '1h', until: AGE(e53) }, e53.ctx);
+  e53.jira.request = real53;
+  const r53 = p53 && p53.planId ? await go(e53, p53) : {};
+  // v30e (Codex round 2 #7): a search cursor that never moves (empty pages that keep pointing onward) stops with "ask again",
+  // never a loop. The fake stops pointing onward after 50 pages so a broken copy ends too. CONTROL: 'paging-no-guard'.
+  let calls53 = 0;
+  e53.jira.request = async (p, o, m) => { if (p.startsWith('/rest/api/3/search/jql') && o && o.body && JSON.parse(o.body).fields?.[0] === 'id') { calls53++; return { ok: true, status: 200, json: async () => ({ issues: [], ...(calls53 < 50 ? { nextPageToken: 'same' } : {}) }), text: async () => '' }; } return real53(p, o, m); };
+  const q53 = await tryCall(() => e53.h.planUndoChanges({ jql: 'project = FAC', field: 'labels', since: '1h', until: AGE(e53) }, e53.ctx));
+  e53.jira.request = real53;
+  check('CX53 every search page is followed: both changed items are put back; a stuck search cursor stops with "ask again"', labelsOf(e53, 'FAC-1') === 'base' && labelsOf(e53, 'FAC-2') === 'base' && r53.finished === true && !!(q53 && q53.retryLater) && calls53 <= 3, S({ l: [labelsOf(e53, 'FAC-1'), labelsOf(e53, 'FAC-2')], p53: p53 && (p53.plan || p53.ask || p53.nothingToDo), r53: r53.receipt, q53, calls53 }));
+
+  // CX54 (Codex #7, round 2 #3): two different people are both called "Sam Lee". "Sam Lee" -> asked, each shown with a tag
+  // made from their account ("Sam Lee [3f9a]") and an example item. A THIRD "Sam Lee" then edits FAC-3 before the answer;
+  // the tag still picks the same person: only FAC-2 is put back. CONTROL: 'no-name-tags' must FAIL CX54.
+  const { createHash: hash54 } = await import('node:crypto');
+  const tag54 = (acc) => hash54('sha256').update(`hl-person:${acc}`).digest('hex').slice(0, 4);
+  let e54 = await v7Env(modulePath, { n: 4 });
+  setLabels(e54, ['FAC-1', 'FAC-2', 'FAC-3'], ['base']);
+  await asSam(e54, () => addL(e54, 'FAC-1', 'bad54'), 'user-2', 'Sam Lee');
+  await asSam(e54, () => addL(e54, 'FAC-2', 'bad54'), 'user-3', 'Sam Lee');
+  const a54 = await e54.h.planUndoChanges({ jql: 'project = FAC', field: 'labels', since: '1h', until: AGE(e54), person: 'Sam Lee' }, e54.ctx);
+  await asSam(e54, () => addL(e54, 'FAC-3', 'bad54'), 'user-0', 'Sam Lee');
+  const b54 = await e54.h.planUndoChanges({ jql: 'project = FAC', field: 'labels', since: '1h', until: AGE(e54), person: `Sam Lee [${tag54('user-3')}]` }, e54.ctx);
+  const r54 = b54 && b54.planId ? await go(e54, b54) : {};
+  const ask54 = (a54 && a54.ask) || '';
+  check('CX54 same display name: asked with account tags + example items; the tag still picks the same person after a third "Sam Lee" appears', !(a54 && a54.planId) && ask54.includes(`Sam Lee [${tag54('user-2')}]`) && ask54.includes(`Sam Lee [${tag54('user-3')}]`) && /FAC-2/.test(ask54) && !!(b54 && b54.planId) && labelsOf(e54, 'FAC-1') === 'bad54,base' && labelsOf(e54, 'FAC-2') === 'base' && labelsOf(e54, 'FAC-3') === 'bad54,base' && r54.finished === true, S({ ask54, b54: b54 && (b54.plan || b54.ask || b54.nothingToDo), l: ['FAC-1', 'FAC-2', 'FAC-3'].map((k) => labelsOf(e54, k)) }));
+
+  // CX59 (Codex round 2 #1): Sam set FAC-1's priority to Low. The undo's first write never reaches Jira, and in that moment
+  // the person running the undo sets FAC-1 to High BY HAND. The retry must leave their own edit alone and name it.
+  // CONTROL: 'own-step-any-step' must FAIL CX59.
+  let e59 = await v7Env(modulePath, { n: 2 });
+  await asSam(e59, () => e59.jira.request('/rest/api/3/issue/FAC-1', { method: 'PUT', body: JSON.stringify({ fields: { priority: { id: '4' } } }) }, 'user'));
+  const p59 = await e59.h.planUndoChanges({ jql: 'key = FAC-1', field: 'priority', since: '1h', until: AGE(e59) }, e59.ctx);
+  const real59 = e59.jira.request; let failed59 = false;
+  e59.jira.request = async (p, o, m) => {
+    if (!failed59 && o && o.method === 'PUT' && p === '/rest/api/3/issue/FAC-1' && /priority/.test(String(o.body || ''))) { failed59 = true; await real59(p, { method: 'PUT', body: JSON.stringify({ fields: { priority: { id: '2' } } }) }, 'user'); throw new Error('socket hang up (ECONNRESET)'); }
+    return real59(p, o, m);
+  };
+  const r59 = p59 && p59.planId ? await go(e59, p59) : {};
+  e59.jira.request = real59;
+  const prio59 = e59.jira.issues.find((i) => i.key === 'FAC-1').priority;
+  check('CX59 a hand edit by the person running the undo, made while it retries, is left alone and named - never taken for the undo\'s own step', failed59 && prio59 === 'High' && /FAC-1/.test(r59.receipt || '') && /again after those changes/.test(r59.receipt || ''), S({ failed59, prio59, r59: r59.receipt }));
+
+
+  // CX55 (Codex #8): Jira names no author on the change (no account id). With no person asked for it is still a change:
+  // planned and put back, and the card says "someone Jira does not name". CONTROL: 'unnamed-is-nobody' must FAIL CX55.
+  let e55 = await v7Env(modulePath, { n: 2 });
+  setLabels(e55, ['FAC-1'], ['base']);
+  await asSam(e55, () => addL(e55, 'FAC-1', 'bad55'));
+  { const h55 = e55.jira.issues.find((i) => i.key === 'FAC-1').history; h55[h55.length - 1].author = { displayName: 'Anonymous' }; }
+  const p55 = await e55.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', until: AGE(e55) }, e55.ctx);
+  const r55 = p55 && p55.planId ? await go(e55, p55) : {};
+  check('CX55 a change with no named author still counts (planned, put back, said plainly)', !!(p55 && p55.planId) && /someone Jira does not name/.test(p55.plan || '') && labelsOf(e55, 'FAC-1') === 'base' && r55.finished === true, S({ p55: p55 && (p55.plan || p55.ask || p55.nothingToDo), r55: r55.receipt }));
+
+  // CX56 (Codex #9): Feb 30 and an absurd "9999999999999d" are asked about - never turned into March 2, never a crash after
+  // a write; nothing is stored. CONTROLS: 'feb30-accepted' and 'huge-span' must each FAIL CX56.
+  let e56 = await v7Env(modulePath, { n: 2 });
+  setLabels(e56, ['FAC-1'], ['base']);
+  await asSam(e56, () => addL(e56, 'FAC-1', 'bad56'));
+  const kv56 = globalThis.__kvsStore.size;
+  const a56 = await tryCall(() => e56.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '2026-02-30T00:00:00Z' }, e56.ctx));
+  const b56 = await tryCall(() => e56.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '9999999999999d' }, e56.ctx));
+  check('CX56 impossible dates and absurd spans are asked about, nothing stored, no crash', !!(a56 && a56.ask) && !!(b56 && b56.ask) && !a56.__threw && !b56.__threw && globalThis.__kvsStore.size === kv56, S({ a56, b56, kv: [kv56, globalThis.__kvsStore.size] }));
+
+  // ---- v31 what-changed: find the burst (read-only), then put it back with the exact undo-changes inputs it gives ----
+  const prioOf = (env, k) => env.jira.issues.find((i) => i.key === k).priority;
+  const setPrio = (env, k, id) => env.jira.request(`/rest/api/3/issue/${k}`, { method: 'PUT', body: JSON.stringify({ fields: { priority: { id } } }) }, 'user');
+  // CX57: Sam sets FAC-1 then FAC-2 to Low; an automation account adds a label to FAC-3. what-changed names both groups
+  // (the automation marked as an app), writes nothing, stores nothing, and its undo inputs for Sam put back exactly
+  // FAC-1 and FAC-2. CONTROLS: 'wc-no-undo-hint', 'wc-hint-window-tight', 'wc-app-unmarked' must each FAIL CX57.
+  let e57 = await v7Env(modulePath, { n: 4 });
+  const before57 = ['FAC-1', 'FAC-2'].map((k) => prioOf(e57, k));
+  await asSam(e57, async () => { await setPrio(e57, 'FAC-1', '4'); await setPrio(e57, 'FAC-2', '4'); });
+  e57.jira.cfg.actorType = 'app'; await asSam(e57, () => addL(e57, 'FAC-3', 'auto57'), 'app-auto', 'Automation for Jira'); delete e57.jira.cfg.actorType;
+  const puts57 = e57.jira.log.puts.length, kv57 = globalThis.__kvsStore.size;
+  const w57 = await tryCall(() => e57.h.whatChanged({ jql: 'project = FAC', since: '1h', until: AGE(e57) }, e57.ctx));
+  const g57 = ((w57 && w57.groups) || []).join(' | ');
+  const readOnly57 = e57.jira.log.puts.length === puts57 && globalThis.__kvsStore.size === kv57;
+  const h57 = ((w57 && w57.undo) || []).find((u) => u.person === 'Sam Other' && u.field === 'priority');
+  const p57 = h57 ? await e57.h.planUndoChanges(h57, e57.ctx) : null;
+  const r57 = p57 && p57.planId ? await go(e57, p57) : {};
+  check('CX57 what-changed names who changed what (automation marked), writes and stores nothing; its undo inputs put back exactly those changes', readOnly57 && /Sam Other changed the priority on 2 work item/.test(g57) && /Automation for Jira \(an app or automation account, not a person\) changed the labels on 1 work item/.test(g57) && !!h57 && !!(p57 && p57.planId) && prioOf(e57, 'FAC-1') === before57[0] && prioOf(e57, 'FAC-2') === before57[1] && r57.finished === true, S({ g57, readOnly57, h57, p57: p57 && (p57.plan || p57.ask || p57.nothingToDo), prio: ['FAC-1', 'FAC-2'].map((k) => prioOf(e57, k)), before57 }));
+
+  // CX58: two different "Sam Lee" accounts changed priority. what-changed names each with its account tag ("Sam Lee [3f9a]"),
+  // the same tag undo-changes accepts, so each group's inputs plan without a question and touch only that person's item.
+  // CONTROL: 'wc-label-plain' must FAIL CX58.
+  let e58 = await v7Env(modulePath, { n: 3 });
+  const before58 = prioOf(e58, 'FAC-2');
+  await asSam(e58, () => setPrio(e58, 'FAC-1', '4'), 'user-2', 'Sam Lee');
+  await asSam(e58, () => setPrio(e58, 'FAC-2', '4'), 'user-3', 'Sam Lee');
+  const w58 = await tryCall(() => e58.h.whatChanged({ jql: 'project = FAC', field: 'priority', since: '1h', until: AGE(e58) }, e58.ctx));
+  const { createHash: hash58 } = await import('node:crypto');
+  const tag58 = hash58('sha256').update('hl-person:user-3').digest('hex').slice(0, 4);
+  const h58 = ((w58 && w58.undo) || []).find((u) => u.person === `Sam Lee [${tag58}]`);
+  const p58 = h58 ? await e58.h.planUndoChanges(h58, e58.ctx) : null;
+  const r58 = p58 && p58.planId ? await go(e58, p58) : {};
+  check('CX58 same display name: what-changed gives tagged "Sam Lee [tag]" inputs that plan directly and touch only that person\'s item', !!h58 && !!(p58 && p58.planId) && prioOf(e58, 'FAC-2') === before58 && prioOf(e58, 'FAC-1') === 'Low' && r58.finished === true, S({ undo: w58 && w58.undo, p58: p58 && (p58.plan || p58.ask || p58.nothingToDo), prio: [prioOf(e58, 'FAC-1'), prioOf(e58, 'FAC-2')] }));
+
+  // ---- v31b: Codex round 3 (research/codex-v31-review.md) ----
+  const { createHash: hashB } = await import('node:crypto');
+  const tagB = (acc, n = 4) => hashB('sha256').update(`hl-person:${acc}`).digest('hex').slice(0, n);
+  const lastHist = (env, k) => { const h = env.jira.issues.find((i) => i.key === k).history; return h[h.length - 1]; };
+
+  // CX61 (round 3 #2): Sam set FAC-1 to Low half a second BEFORE the looked-at window and FAC-2 inside it. what-changed
+  // shows one item; its undo inputs put back exactly that item - never the one just outside. CONTROL: 'wc-hint-padded'.
+  let e61 = await v7Env(modulePath, { n: 3 });
+  await asSam(e61, async () => { await setPrio(e61, 'FAC-1', '4'); await setPrio(e61, 'FAC-2', '4'); });
+  const T61 = Date.now() - 600000;
+  lastHist(e61, 'FAC-1').created = T61 - 500; lastHist(e61, 'FAC-2').created = T61 + 100;
+  const w61 = await tryCall(() => e61.h.whatChanged({ jql: 'project = FAC', field: 'priority', since: new Date(T61).toISOString() }, e61.ctx));
+  const h61 = ((w61 && w61.undo) || [])[0];
+  const p61 = h61 ? await e61.h.planUndoChanges(h61, e61.ctx) : null;
+  const r61 = p61 && p61.planId ? await go(e61, p61) : {};
+  let e61b = await v7Env(modulePath, { n: 3 });
+  await asSam(e61b, async () => { await setPrio(e61b, 'FAC-1', '4'); await setPrio(e61b, 'FAC-2', '4'); });
+  const T61b = Date.now() - 600000;
+  lastHist(e61b, 'FAC-1').created = T61b; lastHist(e61b, 'FAC-2').created = T61b + 1;
+  const w61b = await tryCall(() => e61b.h.whatChanged({ jql: 'project = FAC', field: 'priority', since: new Date(T61b - 1000).toISOString(), until: new Date(T61b).toISOString() }, e61b.ctx));
+  const h61b = ((w61b && w61b.undo) || [])[0];
+  const p61b = h61b ? await e61b.h.planUndoChanges(h61b, e61b.ctx) : null;
+  const r61b = p61b && p61b.planId ? await go(e61b, p61b) : {};
+  const ok61b = !!(p61b && p61b.planId) && prioOf(e61b, 'FAC-1') === 'Critical' && prioOf(e61b, 'FAC-2') === 'Low' && r61b.finished === true;
+  check('CX61 what-changed undo inputs cover exactly the shown group (an edit half a second, or 1 ms, outside the window is not swept in)', ok61b && /on 1 work item/.test(((w61 && w61.groups) || []).join(' ')) && !!(p61 && p61.planId) && prioOf(e61, 'FAC-2') === 'Critical' && prioOf(e61, 'FAC-1') === 'Low' && r61.finished === true, S({ g: w61 && w61.groups, h61, prio: [prioOf(e61, 'FAC-1'), prioOf(e61, 'FAC-2')], h61b, p61b: p61b && (p61b.plan || p61b.ask), prio61b: [prioOf(e61b, 'FAC-1'), prioOf(e61b, 'FAC-2')] }));
+
+  // CX63 (rounds 3-6): another call holds FAC-1's item lock in the NEXT one-minute slot (its lock can still be held
+  // then). This undo claims both slots, cannot get that one, so it leaves FAC-1 alone (unfinished, never overwritten)
+  // and lets go of what it took. When that slot is free, it finishes, and no lock key is left behind.
+  // CONTROLS: 'no-item-lock' and 'lock-one-slot' must each FAIL CX63.
+  let e63 = await v7Env(modulePath, { n: 2 });
+  setLabels(e63, ['FAC-1'], ['base']);
+  await asSam(e63, () => addL(e63, 'FAC-1', 'bad63'));
+  const p63 = await e63.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', until: AGE(e63) }, e63.ctx);
+  const id63 = e63.jira.issues.find((i) => i.key === 'FAC-1').id;
+  const k63 = `lock:item:${id63}:${Math.floor(Date.now() / 60000) + 1}`;
+  globalThis.__kvsStore.set(k63, JSON.stringify('other-call'));
+  const r63a = p63 && p63.planId ? await go(e63, p63) : {};
+  const held63 = labelsOf(e63, 'FAC-1');
+  const kept63 = [...globalThis.__kvsStore.keys()].filter((k) => k.startsWith('lock:item:')).length;
+  globalThis.__kvsStore.delete(k63);
+  const r63 = p63 && p63.planId ? await e63.h.continuePlan({ planId: p63.planId }, e63.ctx) : {};
+  check('CX63 an item another call may still hold is left alone (not finished, not overwritten, its own slot keys let go), then put back with no lock left', r63a.finished === false && held63 === 'bad63,base' && kept63 === 1 && labelsOf(e63, 'FAC-1') === 'base' && r63.finished === true && ![...globalThis.__kvsStore.keys()].some((k) => k.startsWith('lock:item:')), S({ r63a: r63a.receipt || r63a, held63, kept63, r63: r63.receipt, l: labelsOf(e63, 'FAC-1') }));
+
+  // CX64 (round 3 #1, #8): two people named "Sam Lee" and a third whose REAL name is "Sam Lee [<Sam #1's short tag>]".
+  // The two Sams get longer tags (no collision with the real name); asking for the third by real name picks the third.
+  // CONTROL: 'tag-before-real-name' must FAIL CX64.
+  let e64 = await v7Env(modulePath, { n: 4 });
+  setLabels(e64, ['FAC-1', 'FAC-2', 'FAC-3'], ['base']);
+  const odd64 = `Sam Lee [${tagB('user-2')}]`;
+  await asSam(e64, () => addL(e64, 'FAC-1', 'bad64'), 'user-2', 'Sam Lee');
+  await asSam(e64, () => addL(e64, 'FAC-2', 'bad64'), 'user-3', 'Sam Lee');
+  await asSam(e64, () => addL(e64, 'FAC-3', 'bad64'), 'user-5', odd64);
+  const a64 = await e64.h.planUndoChanges({ jql: 'project = FAC', field: 'labels', since: '1h', until: AGE(e64), person: 'Sam Lee' }, e64.ctx);
+  const b64 = await e64.h.planUndoChanges({ jql: 'project = FAC', field: 'labels', since: '1h', until: AGE(e64), person: odd64 }, e64.ctx);
+  const r64 = b64 && b64.planId ? await go(e64, b64) : {};
+  e64.jira.issues.push({ id: '20164', key: 'FAC-164', labels: new Set(), indexed: new Set(), type: 'Task', status: 'Open', priority: 'Critical', duedate: null, comments: [], gone: false }); // FAC-4 is the mock's refuse-everything item
+  await asSam(e64, () => addL(e64, 'FAC-164', 'bad64'), 'user-6', 'Constructor');
+  const w64 = await tryCall(() => e64.h.whatChanged({ jql: 'project = FAC', field: 'labels', since: '1h', until: AGE(e64) }, e64.ctx));
+  check('CX64 a real name wins over a tag; same-name tags grow so they never equal a real name', String((a64 && a64.ask) || '').includes(`Sam Lee [${tagB('user-2', 8)}]`) && !!(b64 && b64.planId) && labelsOf(e64, 'FAC-3') === 'base' && labelsOf(e64, 'FAC-1') === 'bad64,base' && labelsOf(e64, 'FAC-2') === 'bad64,base' && r64.finished === true && !(w64 && w64.__threw) && /Constructor changed the labels/.test(((w64 && w64.groups) || []).join(' ')), S({ w64: w64 && (w64.__threw || w64.groups),  a64: a64 && (a64.ask || a64.plan), b64: b64 && (b64.plan || b64.ask || b64.nothingToDo), l: ['FAC-1', 'FAC-2', 'FAC-3'].map((k) => labelsOf(e64, k)) }));
+
+  // CX65 (round 3 #5, v31c): the undo moved FAC-1 straight back Done -> Open; then Pat moved it Open -> In Progress. The
+  // changes page row states facts: before = Done (when the undo started), after = In Progress (now), and that it changed
+  // more than once since - it never claims Pat's move as the undo's. CONTROL: 'row-hides-others' must FAIL CX65.
+  let e65 = await v7Env(modulePath, { n: 2 });
+  e65.jira.cfg.workflow = { Open: [{ id: '61', name: 'Finish', to: { name: 'Done' }, fields: {} }, { id: '11', name: 'Start', to: { name: 'In Progress' }, fields: {} }], Done: [{ id: '71', name: 'Reopen', to: { name: 'Open' }, fields: {} }], 'In Progress': [] };
+  const i65 = e65.jira.issues.find((i) => i.key === 'FAC-1'); i65.status = 'Open';
+  await asSam(e65, () => e65.jira.request('/rest/api/3/issue/FAC-1/transitions', { method: 'POST', body: JSON.stringify({ transition: { id: '61' } }) }, 'user'));
+  const p65 = await e65.h.planUndoChanges({ jql: 'key = FAC-1', field: 'status', since: '1h', until: AGE(e65) }, e65.ctx);
+  const r65 = p65 && p65.planId ? await go(e65, p65) : {};
+  await asSam(e65, () => e65.jira.request('/rest/api/3/issue/FAC-1/transitions', { method: 'POST', body: JSON.stringify({ transition: { id: '11' } }) }, 'user'), 'user-4', 'Pat Hand');
+  const t65 = p65 && p65.planId ? await e65.h.jobChanges({ job: String(p65.planId).split('.')[0] }) : {};
+  const row65 = ((t65 && t65.rows) || []).find((x) => x.key === 'FAC-1') || {};
+  check('CX65 the changes page states facts: how it was when the undo started, how it is now, and that it changed again since', r65.finished === true && String(row65.before || '') === 'Done' && String(row65.after || '') === 'In Progress' && row65.changedLater === true && /Changed 2 times/.test(String(row65.note || '')), S({ row65, r65: r65.receipt }));
+
+  // CX66 (round 3 #6): the undo's write lands but the read-back right after fails on the network. The retry sees it back;
+  // the changes page still shows the undo's own write (never "wrote nothing"). CONTROL: 'wrote-after-confirm' must FAIL CX66.
+  let e66 = await v7Env(modulePath, { n: 2 });
+  setLabels(e66, ['FAC-1'], ['base']);
+  await asSam(e66, () => addL(e66, 'FAC-1', 'bad66'));
+  const p66 = await e66.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', until: AGE(e66) }, e66.ctx);
+  const real66 = e66.jira.request; let failed66 = false;
+  e66.jira.request = async (p, o, m) => { if (!failed66 && (!o || !o.method || o.method === 'GET') && /^\/rest\/api\/3\/issue\/FAC-1\?fields=labels/.test(p)) { failed66 = true; throw new Error('socket hang up (ECONNRESET)'); } return real66(p, o, m); };
+  const r66 = p66 && p66.planId ? await go(e66, p66) : {};
+  e66.jira.request = real66;
+  const t66 = p66 && p66.planId ? await e66.h.jobChanges({ job: String(p66.planId).split('.')[0] }) : {};
+  const row66 = ((t66 && t66.rows) || []).find((x) => x.key === 'FAC-1') || {};
+  check('CX66 a write whose read-back failed is still recorded as written: the changes page shows it', failed66 && r66.finished === true && labelsOf(e66, 'FAC-1') === 'base' && /bad66/.test(String(row66.before || '')) && String(row66.after || '') === 'base' && !/not confirmed/.test(String(row66.note || '')), S({ failed66, row66, r66: r66.receipt }));
+
+  // ---- v31d: Codex round 5 (research/codex-v31c-review.md) ----
+  // CX67 (round 5 #3): Sam changed FAC-1's priority three times IN THE SAME MILLISECOND (Critical -> High -> Low -> Medium),
+  // and Jira hands the history back oldest first. The undo still puts back Critical. CONTROL: 'tie-by-time-only'.
+  let e67 = await v7Env(modulePath, { n: 2 });
+  await asSam(e67, async () => { await setPrio(e67, 'FAC-1', '2'); await setPrio(e67, 'FAC-1', '4'); await setPrio(e67, 'FAC-1', '3'); });
+  { const T67 = Date.now() - 300000; for (const h of e67.jira.issues.find((i) => i.key === 'FAC-1').history) h.created = T67; }
+  const real67 = e67.jira.request;
+  e67.jira.request = async (p, o, m) => {
+    const r = await real67(p, o, m);
+    if (!p.startsWith('/rest/api/3/changelog/bulkfetch')) return r;
+    const body = await r.json();
+    for (const l of body.issueChangeLogs || []) l.changeHistories = [...(l.changeHistories || [])].sort((a, b) => Number(a.id) - Number(b.id)); // oldest first, like Jira
+    return { ok: r.ok, status: r.status, json: async () => body, text: async () => JSON.stringify(body) };
+  };
+  const p67 = await e67.h.planUndoChanges({ jql: 'key = FAC-1', field: 'priority', since: '1h' }, e67.ctx);
+  const r67 = p67 && p67.planId ? await go(e67, p67) : {};
+  e67.jira.request = real67;
+  check('CX67 same-millisecond changes are read in Jira\'s order: the undo puts back the value before the FIRST of them', prioOf(e67, 'FAC-1') === 'Critical' && r67.finished === true, S({ prio: prioOf(e67, 'FAC-1'), p67: p67 && (p67.plan || p67.ask || p67.nothingToDo), r67: r67.receipt }));
+
+  // CX68 (round 5 #2): Jira's history names the earlier status without its ID. An outside undo never guesses by name and
+  // never takes a two-step route: nothing is written and the item is named. CONTROL: 'status-no-id-guess' must FAIL CX68.
+  let e68 = await v7Env(modulePath, { n: 2 });
+  e68.jira.cfg.workflow = WF;
+  e68.jira.issues.push({ id: '20150', key: 'FAC-150', labels: new Set(), indexed: new Set(), type: 'Task', status: 'Reopened', priority: 'Critical', duedate: null, comments: [], gone: false });
+  const i68 = e68.jira.issues.find((i) => i.key === 'FAC-1'); i68.status = 'Open';
+  await asSam(e68, () => e68.jira.request('/rest/api/3/issue/FAC-1/transitions', { method: 'POST', body: JSON.stringify({ transition: { id: '11' } }) }, 'user'));
+  lastHist(e68, 'FAC-1').items[0].from = null;
+  const p68 = await e68.h.planUndoChanges({ jql: 'key = FAC-1', field: 'status', since: '1h', until: AGE(e68) }, e68.ctx);
+  const puts68 = e68.jira.log.puts.length;
+  const r68 = p68 && p68.planId ? await go(e68, p68) : {};
+  const st68 = i68.status, putsAfter68 = e68.jira.log.puts.length;
+  await asSam(e68, () => e68.jira.request('/rest/api/3/issue/FAC-1/transitions', { method: 'POST', body: JSON.stringify({ transition: { id: '31' } }) }, 'user'), 'user-4', 'Pat Hand');
+  const t68 = p68 && p68.planId ? await e68.h.jobChanges({ job: String(p68.planId).split('.')[0] }) : {};
+  const row68 = ((t68 && t68.rows) || []).find((x) => x.key === 'FAC-1') || {};
+  check('CX68 an outside status undo with no earlier status ID writes nothing and names the item; the changes page says it wrote nothing (never "not confirmed")', st68 === 'In Progress' && putsAfter68 === puts68 && r68.finished === true && /FAC-1/.test(r68.receipt || '') && /does not guess a status by name/.test(r68.receipt || '') && !/Jira refused/.test(r68.receipt || '') && /wrote nothing/.test(String(row68.note || '')), S({ row68, st: i68.status, puts: [puts68, e68.jira.log.puts.length], r68: r68.receipt }));
+
+  // CX69 (round 5 #6/#7): Jira TAKES the undo's label write but answers 502. The retry finds it back and finishes; the
+  // changes page does not say "wrote nothing" - it says the write was not confirmed and does not claim whose change it was.
+  // CONTROL: 'no-premark' must FAIL CX69.
+  let e69 = await v7Env(modulePath, { n: 2 });
+  setLabels(e69, ['FAC-1'], ['base']);
+  await asSam(e69, () => addL(e69, 'FAC-1', 'bad69'));
+  const p69 = await e69.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', until: AGE(e69) }, e69.ctx);
+  const real69 = e69.jira.request; let gw69 = false;
+  e69.jira.request = async (p, o, m) => { if (!gw69 && o && o.method === 'PUT' && p === '/rest/api/3/issue/FAC-1' && /bad69/.test(String(o.body || ''))) { gw69 = true; await real69(p, o, m); return { ok: false, status: 502, json: async () => ({}), text: async () => 'bad gateway' }; } return real69(p, o, m); };
+  const r69 = p69 && p69.planId ? await go(e69, p69) : {};
+  e69.jira.request = real69;
+  const t69 = p69 && p69.planId ? await e69.h.jobChanges({ job: String(p69.planId).split('.')[0] }) : {};
+  const row69 = ((t69 && t69.rows) || []).find((x) => x.key === 'FAC-1') || {};
+  check('CX69 a write Jira took but answered 5xx is never reported as "wrote nothing" nor credited without proof', gw69 && r69.finished === true && labelsOf(e69, 'FAC-1') === 'base' && /not confirmed/.test(String(row69.note || '')) && !/wrote nothing/.test(String(row69.note || '')), S({ gw69, row69, r69: r69.receipt }));
+
+  // CX70 (round 6 #5): the undo removes bad70 from FAC-1, then - before its read-back - Pat puts bad70 back and adds
+  // manual70. The read-back fails; the retry rightly leaves FAC-1 alone. The changes page still shows the undo's write
+  // facts (it wrote), never just "the undo left it alone". CONTROL: 'leftalone-first' must FAIL CX70.
+  let e70 = await v7Env(modulePath, { n: 2 });
+  setLabels(e70, ['FAC-1'], ['base']);
+  await asSam(e70, () => addL(e70, 'FAC-1', 'bad70'));
+  const p70 = await e70.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', until: AGE(e70) }, e70.ctx);
+  const real70 = e70.jira.request; let hit70 = false;
+  e70.jira.request = async (p, o, m) => {
+    if (!hit70 && (!o || !o.method || o.method === 'GET') && /^\/rest\/api\/3\/issue\/FAC-1\?fields=labels/.test(p)) {
+      hit70 = true;
+      await asSam(e70, async () => { await real70('/rest/api/3/issue/FAC-1', { method: 'PUT', body: JSON.stringify({ update: { labels: [{ add: 'bad70' }, { add: 'manual70' }] } }) }, 'user'); }, 'user-4', 'Pat Hand');
+      throw new Error('socket hang up (ECONNRESET)');
+    }
+    return real70(p, o, m);
+  };
+  const r70 = p70 && p70.planId ? await go(e70, p70) : {};
+  e70.jira.request = real70;
+  const t70 = p70 && p70.planId ? await e70.h.jobChanges({ job: String(p70.planId).split('.')[0] }) : {};
+  const row70 = ((t70 && t70.rows) || []).find((x) => x.key === 'FAC-1') || {};
+  check('CX70 an item the undo wrote but later left alone (changed again) still shows the undo\'s write facts on the changes page', hit70 && /FAC-1/.test(r70.receipt || '') && row70.before !== undefined && row70.changedLater === true && !/left it alone/.test(String(row70.note || '')), S({ hit70, row70, r70: r70.receipt }));
+
+  // CX71 (round 7 #3): Jira TAKES the undo's write but answers 502; its history lags, so the retry tries again and Jira
+  // refuses that (403). The changes page still lists FAC-1 (the undo may have written it) - it is never hidden as
+  // "refused, the job did not change it". CONTROL: 'refused-hides-written' must FAIL CX71.
+  let e71 = await v7Env(modulePath, { n: 2 });
+  setLabels(e71, ['FAC-1'], ['base']);
+  await asSam(e71, () => addL(e71, 'FAC-1', 'bad71'));
+  const p71 = await e71.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', until: AGE(e71) }, e71.ctx);
+  const real71 = e71.jira.request; let puts71 = 0, lag71 = true; const t71 = Date.now();
+  e71.jira.request = async (p, o, m) => {
+    if (o && o.method === 'PUT' && p === '/rest/api/3/issue/FAC-1' && /bad71/.test(String(o.body || ''))) {
+      puts71++;
+      if (puts71 === 1) { await real71(p, o, m); return { ok: false, status: 502, json: async () => ({}), text: async () => 'bad gateway' }; }
+      lag71 = false; return { ok: false, status: 403, json: async () => ({}), text: async () => 'forbidden' };
+    }
+    const r = await real71(p, o, m);
+    if (lag71 && p.startsWith('/rest/api/3/changelog/bulkfetch')) { // Jira's history has not caught up with the undo's write yet
+      const body = await r.json();
+      for (const l of body.issueChangeLogs || []) l.changeHistories = (l.changeHistories || []).filter((h) => Number(h.created) < t71);
+      return { ok: r.ok, status: r.status, json: async () => body, text: async () => JSON.stringify(body) };
+    }
+    return r;
+  };
+  const r71 = p71 && p71.planId ? await go(e71, p71) : {};
+  e71.jira.request = real71;
+  e71.jira.issues.find((i) => i.key === 'FAC-1').key = 'OTHER-71'; // moved after the undo (v31i: records are by id)
+  const tc71 = p71 && p71.planId ? await e71.h.jobChanges({ job: String(p71.planId).split('.')[0] }) : {};
+  const row71 = ((tc71 && tc71.rows) || [])[0] || {};
+  check('CX71 an item the undo may have written stays on the changes page even after a later attempt on it was refused', puts71 === 2 && labelsOf(e71, 'OTHER-71') === 'base' && !!row71.key && /not confirmed/.test(String(row71.note || '')) && !/Jira refused/.test(String((tc71 && tc71.note) || '')), S({ puts71, row71, rows: tc71 && tc71.rows, note: tc71 && tc71.note, r71: r71.receipt }));
+
+  // CX72 (rounds 7-9): Sam's change is stamped 1 s before the undo starts (clocks differ a little). The row counts from the
+  // undo's own start (one change), does not claim the value at the start ("(not known)"), and names the change.
+  // CONTROL: 'edge-counted' must FAIL CX72.
+  let e72 = await v7Env(modulePath, { n: 2 });
+  setLabels(e72, ['FAC-1'], ['base']);
+  await asSam(e72, () => addL(e72, 'FAC-1', 'bad72'));
+  const p72 = await e72.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', until: AGE(e72) }, e72.ctx);
+  lastHist(e72, 'FAC-1').created = Date.now() - 1000;
+  const r72 = p72 && p72.planId ? await go(e72, p72) : {};
+  const tc72 = p72 && p72.planId ? await e72.h.jobChanges({ job: String(p72.planId).split('.')[0] }) : {};
+  const row72 = ((tc72 && tc72.rows) || []).find((x) => x.key === 'FAC-1') || {};
+  check('CX72 a change stamped just before the undo started is not counted as after it, and is named as uncertain', r72.finished === true && String(row72.before || '') === '(not known)' && String(row72.after || '') === 'base' && row72.changedLater === null && /within 2 seconds/.test(String(row72.note || '')), S({ row72, r72: r72.receipt }));
+
+  // CX73 (round 8 #1): undo B's writes to FAC-1 get 502 (outcome unknown, so they may still land). B stops unfinished and
+  // leaves a "write pending" mark. Undo A of the same item leaves it alone until B settles it; then A finishes.
+  // CONTROL: 'no-pend-mark' must FAIL CX73.
+  let e73 = await v7Env(modulePath, { n: 2 });
+  setLabels(e73, ['FAC-1'], ['base']);
+  await asSam(e73, () => addL(e73, 'FAC-1', 'bad73'));
+  const pB73 = await e73.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', until: AGE(e73) }, e73.ctx);
+  const pA73 = await e73.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', until: AGE(e73) }, e73.ctx);
+  const real73 = e73.jira.request; let puts73 = 0;
+  e73.jira.request = async (p, o, m) => { if (o && o.method === 'PUT' && p === '/rest/api/3/issue/FAC-1') { puts73++; return { ok: false, status: 502, json: async () => ({}), text: async () => 'bad gateway' }; } return real73(p, o, m); };
+  const rB73 = pB73 && pB73.planId ? await e73.h.runPlan({ planId: pB73.planId, whatWillHappen: pB73.card }, e73.ctx) : {};
+  e73.jira.request = real73;
+  const id73 = e73.jira.issues.find((i) => i.key === 'FAC-1').id;
+  const pend73 = globalThis.__kvsStore.has(`pend:item:${id73}`);
+  const putsBefore73 = e73.jira.log.puts.length;
+  const rA73a = pA73 && pA73.planId ? await e73.h.runPlan({ planId: pA73.planId, whatWillHappen: pA73.card }, e73.ctx) : {};
+  const aWrote73 = e73.jira.log.puts.length !== putsBefore73;
+  const rB73b = pB73 && pB73.planId ? await go(e73, { planId: pB73.planId, card: pB73.card }) : {};
+  // v31i (round 10 #1): B's later success settles only that attempt - its earlier 502 write may still land, so the mark
+  // stays and A keeps waiting until the mark's own expiry passes.
+  const stillPend73 = globalThis.__kvsStore.has(`pend:item:${id73}`);
+  const rA73b = pA73 && pA73.planId ? await e73.h.continuePlan({ planId: pA73.planId }, e73.ctx) : {};
+  globalThis.__kvsStore.set(`pend:item:${id73}`, JSON.stringify(`${Date.now() - 1000}|expired-mark`)); // the hour has passed
+  const rA73 = pA73 && pA73.planId ? await go(e73, { planId: pA73.planId, card: pA73.card }) : {};
+  check('CX73 a write whose outcome is unknown keeps other undos off the item - even after a later success of the same undo - until its mark expires', puts73 >= 1 && rB73.finished === false && pend73 && rA73a.finished === false && !aWrote73 && rB73b.finished === true && stillPend73 && rA73b.finished === false && rA73.finished === true && labelsOf(e73, 'FAC-1') === 'base', S({ stillPend73, rA73b: rA73b.receipt, puts73, rB73: rB73.receipt, pend73, rA73a: rA73a.receipt, aWrote73, rB73b: rB73b.receipt, rA73: rA73.receipt }));
+
+  // CX74 (round 8 #3): after the undo wrote FAC-1, the item is moved and gets a new key. The changes page still shows the
+  // undo's write (records hold item IDs, not keys). CONTROL: 'wrote-by-key' must FAIL CX74.
+  let e74 = await v7Env(modulePath, { n: 2 });
+  setLabels(e74, ['FAC-1'], ['base']);
+  await asSam(e74, () => addL(e74, 'FAC-1', 'bad74'));
+  const p74 = await e74.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', until: AGE(e74) }, e74.ctx);
+  const r74 = p74 && p74.planId ? await go(e74, p74) : {};
+  e74.jira.issues.find((i) => i.key === 'FAC-1').key = 'OTHER-99';
+  const tc74 = p74 && p74.planId ? await e74.h.jobChanges({ job: String(p74.planId).split('.')[0] }) : {};
+  const row74 = ((tc74 && tc74.rows) || [])[0] || {};
+  check('CX74 a moved item (new key) keeps the undo\'s write record on the changes page', r74.finished === true && row74.key === 'OTHER-99' && /bad74/.test(String(row74.before || '')) && String(row74.after || '') === 'base' && !/not confirmed/.test(String(row74.note || '')), S({ row74, r74: r74.receipt }));
+
+  // CX75 (round 9 #2): undo B's write to FAC-1 gets 502 (it may still land); B's next attempt is refused (403). That refusal
+  // does NOT settle the earlier write: the pending mark stays and undo A still leaves FAC-1 alone.
+  // CONTROL: 'refusal-clears-pend' must FAIL CX75.
+  let e75 = await v7Env(modulePath, { n: 2 });
+  setLabels(e75, ['FAC-1'], ['base']);
+  await asSam(e75, () => addL(e75, 'FAC-1', 'bad75'));
+  const pB75 = await e75.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', until: AGE(e75) }, e75.ctx);
+  const pA75 = await e75.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', until: AGE(e75) }, e75.ctx);
+  const real75 = e75.jira.request; let n75 = 0;
+  e75.jira.request = async (p, o, m) => { if (o && o.method === 'PUT' && p === '/rest/api/3/issue/FAC-1') { n75++; return n75 === 1 ? { ok: false, status: 502, json: async () => ({}), text: async () => 'bad gateway' } : { ok: false, status: 403, json: async () => ({}), text: async () => 'forbidden' }; } return real75(p, o, m); };
+  const rB75 = pB75 && pB75.planId ? await go(e75, pB75) : {};
+  e75.jira.request = real75;
+  const id75 = e75.jira.issues.find((i) => i.key === 'FAC-1').id;
+  const putsBefore75 = e75.jira.log.puts.length;
+  const rA75 = pA75 && pA75.planId ? await e75.h.runPlan({ planId: pA75.planId, whatWillHappen: pA75.card }, e75.ctx) : {};
+  check('CX75 a later refusal does not settle an earlier write of unknown outcome: the pending mark stays and the other undo waits', n75 >= 2 && globalThis.__kvsStore.has(`pend:item:${id75}`) && rA75.finished === false && e75.jira.log.puts.length === putsBefore75, S({ n75, rB75: rB75.receipt, rA75: rA75.receipt }));
+
+  // CX76 (round 9 #4): a pending mark whose own expiry has passed (Forge has not deleted it yet) does not block anyone.
+  // CONTROL: 'pend-expiry-ignored' must FAIL CX76.
+  let e76 = await v7Env(modulePath, { n: 2 });
+  setLabels(e76, ['FAC-1'], ['base']);
+  await asSam(e76, () => addL(e76, 'FAC-1', 'bad76'));
+  const p76 = await e76.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', until: AGE(e76) }, e76.ctx);
+  const id76 = e76.jira.issues.find((i) => i.key === 'FAC-1').id;
+  globalThis.__kvsStore.set(`pend:item:${id76}`, JSON.stringify(`${Date.now() - 1000}|another-undo`));
+  const r76 = p76 && p76.planId ? await go(e76, p76) : {};
+  check('CX76 an expired pending mark (still readable) does not block the undo', r76.finished === true && labelsOf(e76, 'FAC-1') === 'base', S({ r76: r76.receipt, l: labelsOf(e76, 'FAC-1') }));
+
+  // CX77 (round 11): B's first write to FAC-1 gets 502 (it may still land); the second write is answered ok but its
+  // read-back fails; Jira's history lags, so a third write goes out (ok). The FIRST request is still unsettled: the pending
+  // mark must stay. CONTROL: 'maybe-cleared-on-wrote' must FAIL CX77.
+  let e77 = await v7Env(modulePath, { n: 2 });
+  setLabels(e77, ['FAC-1'], ['base']);
+  await asSam(e77, () => addL(e77, 'FAC-1', 'bad77'));
+  const p77 = await e77.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', until: AGE(e77) }, e77.ctx);
+  const real77 = e77.jira.request; let puts77 = 0, gets77 = 0; const t77 = Date.now();
+  e77.jira.request = async (p, o, m) => {
+    if (o && o.method === 'PUT' && p === '/rest/api/3/issue/FAC-1') { puts77++; if (puts77 === 1) return { ok: false, status: 502, json: async () => ({}), text: async () => 'bad gateway' }; return real77(p, o, m); }
+    if ((!o || !o.method || o.method === 'GET') && p.startsWith('/rest/api/3/issue/FAC-1?fields=labels') && puts77 === 2 && gets77++ === 0) throw new Error('socket hang up (ECONNRESET)');
+    const r = await real77(p, o, m);
+    if (puts77 < 3 && p.startsWith('/rest/api/3/changelog/bulkfetch')) { const body = await r.json(); for (const l of body.issueChangeLogs || []) l.changeHistories = (l.changeHistories || []).filter((h) => Number(h.created) < t77); return { ok: r.ok, status: r.status, json: async () => body, text: async () => JSON.stringify(body) }; }
+    return r;
+  };
+  const r77 = p77 && p77.planId ? await go(e77, p77) : {};
+  e77.jira.request = real77;
+  const id77 = e77.jira.issues.find((i) => i.key === 'FAC-1').id;
+  check('CX77 an earlier write of unknown outcome keeps its pending mark through a later ok-but-unconfirmed write and a third write', puts77 >= 3 && labelsOf(e77, 'FAC-1') === 'base' && globalThis.__kvsStore.has(`pend:item:${id77}`), S({ puts77, gets77, r77: r77.receipt, pend: globalThis.__kvsStore.has(`pend:item:${id77}`) }));
+
+  check('CX47 two Sams -> asked which (both named); no person -> every change in the window put back', !(a47 && a47.planId) && /Sam Other/.test((a47 && a47.ask) || '') && /Sam Lee/.test((a47 && a47.ask) || '') && !!(b47 && b47.planId) && L47('FAC-1') === '' && L47('FAC-2') === '' && rb47.finished === true, S({ a47, b47: b47 && (b47.plan || b47.ask), rb47: rb47.receipt }));
+
   // CX2 approved items that left the query are NOT counted as done
   e = await v7Env(modulePath, { n: 6 });
   const p2 = await e.h.planAddLabel({ jql: 'project = FAC AND status = "Open"', label: 'drift' }, e.ctx);
@@ -3217,7 +3727,7 @@ try {
   uControls = [
     ['overwrites-later-edits', "  if (idx === 0) return { before };", "  return { before };", 'U2'],
     ['matches-any-change', "    case 'priority': return String(it.to) === String(v.id);", "    case 'priority': return true;", 'U2c'],
-    ['undo-not-confirmed', 'return { x, r, ok: await confirmReverted(src, x.key, p.before) };', 'return { x, r, ok: true };', 'U1b']
+    ['undo-not-confirmed', 'return { x, r, wrote: true, ok: await confirmReverted(src, x.key, p.before) };', 'return { x, r, wrote: true, ok: true };', 'U1b']
   ];
   for (const c of uControls) {
     const res = await runUndoSuite(mutant('u-' + c[0], c[1], c[2]));
@@ -3236,7 +3746,7 @@ try {
     ['windows-breaks-kept', [[".replace(/\\r\\n?/g, '\\n').trim(); // one line-break style", ".trim(); // one line-break style"], ["const want = String(src.text).replace(/\\r\\n?/g, '\\n').trim();", 'const want = String(src.text).trim();'], [".replace(/\\r\\n?/g, '\\n') === want", ' === want']], 'W6'],
     ['undo-twice-allowed', [['    if (src.undoPlanId) {', '    if (false) {']], 'W7'],
     ['stuck-retried-forever', [['if (plan.rechecks[k] >= 3) plan.stuck.push(k); else again.push(k);', 'again.push(k);']], 'W8'],
-    ['finished-reads-as-success', [['  const leftAlone = (r.changedLater || 0) + (r.refusedByJira || 0) + (r.stuck || 0) + (r.unreadable || 0);', '  const leftAlone = 0;']], 'W9'],
+    ['finished-reads-as-success', [['  const leftAlone = (r.changedLater || 0) + (r.refusedByJira || 0) + (r.stuck || 0) + (r.unreadable || 0) + ((plan.noStatusId || []).length);', '  const leftAlone = 0;']], 'W9'],
     ['archive-batch-not-requeued', [['  if ((plan.inflight || []).length) { plan.retry = [...new Set([...(plan.retry || []), ...plan.inflight])]; plan.inflight = []; }', '']], 'W10']
   ];
   for (const c of wControls) {
@@ -3251,7 +3761,7 @@ try {
     ['custom-field-unnamed', [['      const name = f.name || id;', '      const name = id;']], 'X3b'],
     ['permission-words-vague', [["- someone with edit rights on that project (or a Jira admin) can',", "',"]], 'X7'],
     ['automation-not-named', [["if ((o.by || {}).accountType === 'app') plan.laterApps", 'if (false) plan.laterApps']], 'X4'],
-    ['force-ignored', [['  if (force) return { before };', '']], 'X5'],
+    ['force-ignored', [['  if (force) return { before }; // the user saw who changed it', '  // the user saw who changed it']], 'X5'],
     ['no-nearest', [["  if (!route2) { await noteNearest(plan, key, list, String((plan.value || {}).name || want)); return 'refused:no-path'; }", "  if (!route2) return 'refused:no-path';"]], 'X8'],
     ['retry-dead-end', [["      if (prev && workLeft && prev.status !== 'planned') return", "      if (prev && prev.status !== 'planned') return"]], 'X9'],
     ['preview-stored', [["force: true, sourceKind: undoPlan.sourceKind, source: s,", "force: true, sourceKind: undoPlan.sourceKind, source: s, preview: lines,"]], 'X5b']
@@ -3282,7 +3792,7 @@ try {
   pControls = [
     ['self-parent-called-not-allowed', [["  return /not valid|does not exist|parent|hierarch|cannot be|sprint/i.test(t) ? `refused:${reason}` : 'refused:not-allowed';", "  return 'refused:not-allowed';"]], 'PR1'],
     ['parent-cleared-the-dead-way', [["    case 'parent': return putOrNamed(key, { fields: { parent: b.key ? { key: b.key } : null } }, 'bad-parent');", "    case 'parent': return putOrNamed(key, b.key ? { fields: { parent: { key: b.key } } } : { update: { parent: [{ set: { none: true } }] } }, 'bad-parent');"]], 'PR2'],
-    ['parent-history-filtered', [["...(fieldId === 'IssueParentAssociation' ? {} : { fieldIds: [fieldId] })", "fieldIds: [fieldId]"]], 'PR2'],
+    ['parent-history-filtered', [["...(!fieldId || fieldId === 'IssueParentAssociation' ? {} : { fieldIds: [fieldId] })", "fieldIds: [fieldId]"]], 'PR2'],
     ['component-undo-same-op', [["    case 'component': case 'fixversion': return { name: (src.value || {}).name, op: (src.value || {}).op === 'remove' ? 'add' : 'remove' };", "    case 'component': case 'fixversion': return { name: (src.value || {}).name, op: (src.value || {}).op || 'add' };"]], 'PR3'],
     ['components-screen-lock', [["const LOCK_FIELD = { labels: 'labels', priority: 'priority', assignee: 'assignee', duedate: 'duedate' };", "const LOCK_FIELD = { labels: 'labels', priority: 'priority', assignee: 'assignee', duedate: 'duedate', component: 'components', fixversion: 'fixVersions' };"]], 'PR7'],
     ['name-not-checked', [["      if (nc.state === 'bad') return { ask: `No project here has a", "      if (false) return { ask: `No project here has a"]], 'PR4'],
@@ -3442,7 +3952,7 @@ try {
     ['unread-not-left-behind', [["(prev.stuck || []).length + (prev.unreadable || []).length); // v29l: unread = left behind", "(prev.stuck || []).length); // v29l: unread = left behind"]], 'CX37'],
     ['count-past-deadline', [["l.count = Date.now() > until ? null : await approxCount(", "l.count = false ? null : await approxCount("]], 'CX38'],
     ['scan-skip-silent', [["      ...(scan.unchecked ? { lockCheck:", "      ...(false ? { lockCheck:"]], 'CX36'],
-    ['later-blames-others', [["changed after the job (by you or someone else), so I left", "changed by someone else after the job, so I left"]], 'CX39'],
+    ['later-blames-others', [["'after the job'} (by you or someone else), so I left", "'by someone else after the job'}, so I left"]], 'CX39'],
     ['zero-forgets-unknown', [["    const lockedUnknown = scan.locked.some((l) => l.count == null); // v29p", "    const lockedUnknown = false; // v29p"]], 'CX40'],
     ['card-drops-lockcheck', [[" + (r.lockCheck ? ` (${String(r.lockCheck)", " + (false ? ` (${String(r.lockCheck)"]], 'CX40'],
     ['card-drops-locked', [["  const lm = /^(.*?) match, but Jira's workflow/.exec(", "  const lm = /^NEVER$/.exec("]], 'CX41'],
@@ -3453,10 +3963,54 @@ try {
     ['card-drops-example', [["(pv ? 420 : Math.max(420, base.length + 125))", "420"]], 'CX42'],
     ['throttle-silent', [["if (plan.throttled) line += ' Jira is limiting", "if (false) line += ' Jira is limiting"]], 'CX43'],
     ['throttle-next-silent', [[": plan.throttled ? 'Jira asked me to slow down.", ": false ? 'Jira asked me to slow down."]], 'CX43'],
+    ['outside-ignores-person', [["(!src.author || (x.h.author || {}).accountId === src.author)", "true"]], 'CX46'],
+    ['outside-overwrites-later', [["  if (!since.length) return { before };", "  if (true) return { before };"]], 'CX46'],
+    ['outside-stores-person', [["...(person ? { value: { fingerprint: fingerprint(salt, person.accountId) } } : {}),", "...(person ? { value: { fingerprint: fingerprint(salt, person.accountId), who: person.accountId } } : {}),"]], 'CX46'],
+    ['label-set-ignored', [["JSON.stringify(b.set ? { update: { labels: [...(b.remove", "JSON.stringify(false ? { update: { labels: [...(b.remove"]], 'CX46'],
+    ['first-sam-wins', [["    if (pick.length > 1) {\n      const ex = new Map(", "    if (false) {\n      const ex = new Map("]], 'CX47'],
+    ['labels-whole-set', [["JSON.stringify(b.set ? { update: { labels: [...(b.remove || []).map((l) => ({ remove: l })), ...(b.add || []).map((l) => ({ add: l }))] } } :", "JSON.stringify(b.set ? { fields: { labels: b.set } } :"]], 'CX48'],
+    ['status-by-name', [["...(b.id ? { statusId: b.id } : {})", "...({})"]], 'CX49'],
+    ['outside-two-step', [["  if (wantId) { await noteNearest(plan, key, list, String((plan.value || {}).name || want)); return 'refused:no-path'; }\n", "\n"]], 'CX50'],
+    ['already-after-since', [["  if (isRevertTo(src, entries[0].it, before)) return { already: true, before };\n  if (!since.length) return { before };", "  if (!since.length) return { before };\n  if (isRevertTo(src, entries[0].it, before)) return { already: true, before };"]], 'CX51'],
+    ['outside-row-generic', [["    if (isUndo && src.outside) return outsideUndoRow(", "    if (false) return outsideUndoRow("]], 'CX52'],
+    ['one-search-page', [["  } while (token && ids.length <= max);", "  } while (false);"]], 'CX53'],
+    ['paging-no-guard', [["    if (token && (token === prev || !(body.issues || []).length || ++pages > 200)) return { stuck: true, ids };\n", "\n"]], 'CX53'],
+    ['no-name-tags', [["for (const [acc, n] of list) label.set(acc, `${n} [${personTag(acc, len)}]`);", "for (const [acc, n] of list) label.set(acc, n);"]], 'CX54'],
+    ['row-without-wrote', [["  if (!sure && !(p.wroteMaybe || []).includes(String(x.id))) return", "  if (false) return"]], 'CX51'],
+    ['since-ignored', [["  const since = entries.slice(0, oldest).filter((x) => !hit(x));", "  const since = [];"]], 'CX59'],
+    ['unnamed-is-nobody', [["  if (!anyChange) return", "  if (!changers.size) return"]], 'CX55'],
+    ['feb30-accepted', [["day < 1 || day > dim ||", "day < 1 ||"]], 'CX56'],
+
+    ['wc-no-undo-hint', [["      undo.push(hint);\n", "\n"]], 'CX57'],
+    ['wc-hint-window-tight', [["const s = g.first, u = g.last;", "const s = g.first + 1, u = g.last;"]], 'CX57'],
+    ['wc-app-unmarked', [["${g.app ? ' (an app or automation account, not a person)' : ''} changed the", " changed the"]], 'CX57'],
+    ['wc-label-plain', [["const labelOf = (g) => (plabel.has(g.acc) ? plabel.get(g.acc) : g.name);", "const labelOf = (g) => g.name;"]], 'CX58'],
+    ['wc-hint-padded', [["      const s = g.first, u = g.last;", "      const s = g.first - 1000, u = g.last + 1000;"]], 'CX61'],
+    ['wc-hint-plus-one', [["      const s = g.first, u = g.last;", "      const s = g.first, u = g.last + 1;"]], 'CX61'],
+    ['no-item-lock', [["        if (src && src.outside) {\n          const got = await Promise.all(", "        if (false) {\n          const got = await Promise.all("]], 'CX63'],
+    ['refused-hides-written', [["const writtenIds = new Set(kind === 'undo' && (p.source || {}).outside ?", "const writtenIds = new Set(false ?"]], 'CX71'],
+    ['edge-counted', [["  const since = entries.filter((e) => toMs(e.h.created) >= ran); // newest first", "  const since = entries.filter((e) => toMs(e.h.created) >= ran - 2000); // newest first"]], 'CX72'],
+    ['lock-one-slot', [["last = Math.floor((now + ITEM_HOLD_MS) / ITEM_SLOT_MS);", "last = first;"]], 'CX63'],
+    ['tie-by-time-only', [["out[k].sort((a, b) => toMs(b.created) - toMs(a.created) || pos.get(b) - pos.get(a));", "out[k].sort((a, b) => toMs(b.created) - toMs(a.created));"]], 'CX67'],
+    ['refusal-keeps-maybe', [["            if (refusedNow.size) plan.wroteMaybe =", "            if (false) plan.wroteMaybe ="]], 'CX68'],
+    ['leftalone-first', [["    if (isUndo && src.outside) return outsideUndoRow(x, entries, src, p, b, cut); // v30d/v31e: write evidence before \"left alone\"\n    if (leftAlone.has(String(x.key)) || leftAlone.has(String(x.id))) return { key: x.key, note: 'Someone changed it after the job, so the undo left it alone.' };", "    if (leftAlone.has(String(x.key)) || leftAlone.has(String(x.id))) return { key: x.key, note: 'Someone changed it after the job, so the undo left it alone.' };\n    if (isUndo && src.outside) return outsideUndoRow(x, entries, src, p, b, cut); // v30d/v31e: write evidence before \"left alone\""]], 'CX70'],
+    ['status-no-id-guess', [["      if (src.outside && !b.id) return 'refused:no-status-id';\n", "\n"]], 'CX68'],
+    ['no-premark', [["          if (going.length) { plan.wroteMaybe = [...new Set([...(plan.wroteMaybe || []), ...going])].slice(-5000); await savePlan(rand, plan); }\n", "\n"]], 'CX69'],
+    ['tag-before-real-name', [["const tagged = !realName.length && tm ?", "const tagged = tm ?"], ["const exact = realName.length ? realName.map(([acc]) => [acc, label.get(acc)]) : tagged;", "const exact = tagged.length ? tagged : realName.map(([acc]) => [acc, label.get(acc)]);"]], 'CX64'],
+    ['row-hides-others', [["    changedLater: since.length > 1 || (edge.length > 0 ? null : false),", "    changedLater: false,"]], 'CX65'],
+    ['wrote-after-confirm', [["            wroteNow.add(String(x.id)); // v31b", "            // v31b"]], 'CX66'],
+    ['wrote-by-key', [["            wroteNow.add(String(x.id)); // v31b", "            wroteNow.add(String(x.key)); // v31b"]], 'CX74'],
+    ['no-pend-mark', [["  if (await foreignPending(id, owner)) return null;\n", "\n"], ["  if (await foreignPending(id, owner)) { await Promise.all(taken.map((k) => kvs.delete(k).catch(() => {}))); return null; }\n", "\n"]], 'CX73'],
+    ['refusal-clears-pend', [["const settled = freshMaybe.has(id) && (wroteNow.has(id) || refusedNow.has(id));", "const settled = wroteNow.has(id) || refusedNow.has(id);"]], 'CX75'],
+    ['maybe-cleared-on-wrote', [["plan.wroteMaybe = (plan.wroteMaybe || []).filter((k) => !(wroteNow.has(k) && freshMaybe.has(k)));", "plan.wroteMaybe = (plan.wroteMaybe || []).filter((k) => !plan.wrote.includes(k));"]], 'CX77'],
+    ['success-clears-pend', [["const settled = freshMaybe.has(id) && (wroteNow.has(id) || refusedNow.has(id));", "const settled = wroteNow.has(id) || (refusedNow.has(id) && freshMaybe.has(id));"]], 'CX73'],
+    ['refused-by-key', [["  if (kind === 'undo' && (p.source || {}).outside) { refusedSet.clear();", "  if (false) { refusedSet.clear();"]], 'CX71'],
+    ['pend-expiry-ignored', [["  return who !== owner && Number(exp) > Date.now();", "  return who !== owner;"]], 'CX76'],
+    ['huge-span', [["Number.isFinite(ms) && ms <= 3650 * 86400000 ? now - ms : null", "now - ms"]], 'CX56'],
     ['plan-raw-error', [["catch (e) { const f = friendlySearchError(e); if (f) return f; throw e; } // v29 plans", "catch (e) { throw e; } // v29 plans"]], 'CX19'],
     ['departed-counted-done', [["      head = `Verified in Jira just now: ${Math.max(0,", "      const head2 = `Verified in Jira just now: ${Math.max(0,"]], 'CX2'],
     ['big-left-skipped', [["  if (finished && plan.frozenN) {", "  if (finished && plan.frozenN && plan.frozenN <= 5000) {"]], 'CX3'],
-    ['refused-listed', [[".filter((x) => !refusedSet.has(String(x.id)) && !refusedSet.has(String(x.key)));", ".filter(() => true);"]], 'CX4'],
+    ['refused-listed', [[".filter((x) => writtenIds.has(String(x.id)) || (!refusedSet.has(String(x.id)) && !refusedSet.has(String(x.key))));", ".filter(() => true);"]], 'CX4'],
     ['delta-as-state', [["    if (delta) {", "    if (false) {"]], 'CX6'],
     ['card-all-or-nothing', [["  const lines = (Array.isArray(r.preview) ? r.preview : []).slice(0, 3).map((l) => (l.length > 110 ? `${l.slice(0, 107)}...` : l));\n  let pv = '';\n  for (const l of lines) { const next = pv ? `${pv.slice(0, -1)}; ${l}.` : ` For example: ${l}.`; if ((base + next).length > (pv ? 420 : Math.max(420, base.length + 125))) break; pv = next; } // v29r: one example always fits\n  return base + pv;\n", "  const pv = Array.isArray(r.preview) && r.preview.length ? ` For example: ${r.preview.slice(0, 3).join('; ')}.` : '';\n  return pv && (base + pv).length <= 420 ? base + pv : base;\n"]], 'CX7'],
     ['left-cached', [["    for (let k = 0; k < pieces && Date.now() < stopAt; k++) {", "    for (let k = 0; k < pieces && Date.now() < stopAt && typeof plan.leftBy[plan.leftPos] !== 'number'; k++) {"]], 'CX9'],

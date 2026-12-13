@@ -54,7 +54,11 @@ modules:
         example DELETE 42 9AFC). Never type those words for the user; pass the user's own words as confirm to run-plan.
         8. UNDO: when the user says "undo", "reverse that", "bring them back" or "restore" about ANY job, plan with
         undo-job (fromPlanId = that job's planId), then run-plan as in rule 4 - never bulk-remove-label or another
-        change action. Undo puts back what each item had before the job, from Jira's own history, and leaves alone
+        change action. To undo changes NOT made by a Heavy Lifter job (someone else's edits, a bulk change, an automation)
+        plan with undo-changes: the work items (JQL), the field, since when, and optionally whose changes - then run-plan
+        the same way. When the user asks what changed, who changed it, or what went wrong across several work items or a
+        project (not one item), call what-changed first (read-only), show its groups, and if they want a group put back,
+        plan undo-changes with that group's inputs exactly as what-changed gave them. Undo puts back what each item had before the job, from Jira's own history, and leaves alone
         items changed since (by anyone, the user included) - tell the user which. To put those back too, plan with undo-job (fromPlanId
         = the undo's planId, putBackChangedLater "true") and run-plan.
         9. If an action result says capped true, say the job was larger than the safe limit and give the numbers you have.
@@ -70,7 +74,12 @@ modules:
         - A page that lists the work items a job changed, with before and after for field changes.
         - Undo for Heavy Lifter's own jobs: each item gets back its earlier value from Jira's own history, and an item
         whose same field was changed after the job (by anyone, the user included) is left alone and named. Undo cannot
-        reverse a permanent delete, starting or completing a sprint, or changes made outside Heavy Lifter.
+        reverse a permanent delete or starting or completing a sprint.
+        - Undo of changes made by anyone, not only Heavy Lifter: one field (labels, priority, assignee, due date, status or
+        parent) on up to 1000 chosen work items, back to before a time - every change in that window, or one named
+        person's. Items changed again since are left alone and named.
+        - What changed across up to 1000 work items in a time window: who changed which field on how many items, with
+        automation accounts marked, and the exact inputs to put each group back. Read-only.
         - Exact counts, totals and breakdowns computed by code from Jira, never estimated.
         - Reading PDF and text files attached to a work item, and Jira forms.
         - Backlog clean-up (stale, likely duplicate and unowned items), sprints and releases, CSV export.
@@ -84,7 +93,7 @@ modules:
         - How many open work items do we have, by status?
         - Add a label to three work items, then show me every change and undo it
         - Clean up a project's backlog - what is stale, duplicated or unowned?
-        - What changed on a work item recently, and who changed it?
+        - What changed in a project today, who did it, and can you put it back?
       actions:
         - count-work-items
         - aggregate-field
@@ -98,6 +107,8 @@ modules:
         - bulk-delete
         - bulk-restore
         - undo-job
+        - undo-changes
+        - what-changed
         - bulk-create
         - get-work-item
         - read-attachment
@@ -132,6 +143,15 @@ modules:
         function: changes-resolver
       render: native
       title: Heavy Lifter changes
+  # v31b: Jira allows one global page per app, so "recent changes" is a PROJECT page (in each project's sidebar, with
+  # that project filled in).
+  jira:projectPage:
+    - key: hl-recent-page
+      resource: recent-ui
+      resolver:
+        function: recent-resolver
+      render: native
+      title: "Heavy Lifter: recent changes"
   action:
     - key: job-status
       name: Status of a bulk job
@@ -614,6 +634,63 @@ modules:
           type: string
           required: false
           description: "true only when the user asks to put back the items an undo left alone; fromPlanId is then the UNDO's planId"
+    - key: undo-changes
+      name: Undo changes made by anyone
+      function: plan-undo-changes-fn
+      actionVerb: GET
+      description: Puts one field back on up to 1000 work items to before a time, undoing changes by anyone (or one named person), not only Heavy Lifter jobs, from Jira's history. Items changed again since are left alone. Plan only - nothing changes until run-plan.
+      inputs:
+        jql:
+          title: Work items
+          type: string
+          required: true
+          description: JQL for the work items to put back (for example project = ABC)
+        field:
+          title: Field
+          type: string
+          required: true
+          description: "One of: labels, priority, assignee, due date, status, parent"
+        since:
+          title: Since
+          type: string
+          required: true
+          description: How long ago the changes started, like "3h", "90 minutes" or "2 days" - or an exact time WITH its time zone (2026-12-13T15:00:00-05:00)
+        until:
+          title: Until
+          type: string
+          required: false
+          description: Optional end of the window, same format as since (leave out for up to now)
+        person:
+          title: Person
+          type: string
+          required: false
+          description: Optional - only undo this person's changes (a first name is enough when only one person by that name changed these items; "me" for the user)
+    - key: what-changed
+      name: See who changed what in a time window
+      function: what-changed-fn
+      actionVerb: GET
+      description: Groups the changes made to up to 1000 work items in a time window by person and field (items, changes, when; automation marked), from Jira's history, with the exact undo-changes inputs for each group. Read-only - nothing changes or is stored.
+      inputs:
+        jql:
+          title: Work items
+          type: string
+          required: true
+          description: JQL for the work items to look at (for example project = ABC)
+        since:
+          title: Since
+          type: string
+          required: false
+          description: How long ago to start looking, like "3h", "90 minutes" or "2 days", or an exact time WITH its time zone (default 24 hours)
+        until:
+          title: Until
+          type: string
+          required: false
+          description: Optional end of the window, same format as since (leave out for up to now)
+        field:
+          title: Field
+          type: string
+          required: false
+          description: "Optional - only one field: labels, priority, assignee, due date, status or parent (leave out for every field)"
     - key: run-plan
       name: Run the plan the user just saw
       function: run-plan-fn
@@ -820,6 +897,10 @@ modules:
       handler: heavy.planCreate
     - key: plan-undo-job-fn
       handler: heavy.planUndoJob
+    - key: plan-undo-changes-fn
+      handler: heavy.planUndoChanges
+    - key: what-changed-fn
+      handler: heavy.whatChanged
     - key: run-plan-fn
       handler: heavy.runPlan
     - key: continue-plan-fn
@@ -838,6 +919,8 @@ modules:
       handler: heavy.backlogCleanup
     - key: jobs-resolver
       handler: jobspage.handler
+    - key: recent-resolver
+      handler: recentpage.handler
     - key: changes-resolver
       handler: changespage.handler
     - key: read-attachment-fn
@@ -859,6 +942,8 @@ resources:
     path: src/frontend/jobs.jsx
   - key: changes-ui
     path: src/frontend/changes.jsx
+  - key: recent-ui
+    path: src/frontend/recent.jsx
 permissions:
   scopes:
     - read:jira-work

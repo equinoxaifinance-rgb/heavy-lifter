@@ -25,9 +25,10 @@ you afterwards exactly what it changed. Every Heavy Lifter change runs through t
 
 Read-only questions (counts, totals, backlog clean-up, reading files and forms) skip the card: they change nothing.
 
-**Largest live run** (production app, 2026-12-13): one sentence and one card labelled **5,955** work items; Jira's own
-history shows the last one changed about 20 minutes after the plan. Undo put all 5,955 back in 33 minutes. One
-approval covers the whole job, but a long job needs "continue" now and then, and waits for Jira's own pace.
+**Largest live runs** (production app): one sentence and one card labelled **19,974** work items, verified in Jira at the
+end (0 items outside the query touched; details under "Scale"), which undo then put all back (19,974 of 19,974, 0 left
+with the label); and one card labelled **5,955**, which undo then put all back in 33 minutes. One approval covers the whole job, but a long job needs "continue" now and then, and waits for
+Jira's own pace and its hourly limit for apps.
 
 ## What you need
 - A Jira Cloud site **with Rovo turned on** (Atlassian makes Rovo available on Standard, Premium and Enterprise plans;
@@ -120,12 +121,33 @@ the use cases behind **13 of them, 499 votes**:
 ## Scale, and what we have actually run
 Limits in the code: labels, fields and status up to 20,000 items per plan; create and move up to 1,000; CSV export up to
 2,000. Run live on our test site: all 266 items of one project behind one card, then undone (2026-12-11), and about 5,000
-items in another project (2026-12-10). Largest live run, on the production app (2026-12-13): one sentence and one card
+items in another project (2026-12-10).
+
+**Largest live run** (production app, 2026-12-13/14): one sentence and one card for **19,974 work items** (the card's
+count matched Jira's own count of the query). It started at 21:21 UTC; at 2,075 done it used up Jira's hourly allowance
+for apps, because each step re-counted every remaining item. We changed the counting (4.20.0: Jira's own count while
+more than 2,000 are left, the item-by-item count near the end) and resumed at 00:01 UTC. From there it ran about 66
+minutes of working time, with one more pause for the hourly reset at 01:00 UTC, and finished at 01:17 UTC with
+"Verified in Jira just now: every work item in scope has the label (19974 were planned)". Jira's own search then counted
+19,974 labelled items, 0 items outside the query touched, and the 4 items that started matching after the card was
+approved were left out and named.
+
+The run before that, also on the production app (2026-12-13): one sentence and one card
 labelled 5,955 work items (27 more were locked by their workflow and left out, as the card said); Jira's exact search
 then counted 5,955. Jira's own history shows the last item changed about 20 minutes after the plan (the last part was
 handed to Jira's bulk engine at 14 minutes), with two "continue"s. Undo put all 5,955 back in 33 minutes over 51 steps: undo restores each item from its own history, one by one, so it is slower than
 the job itself, and for about 8 of those minutes Jira's rate limit held it back. Afterwards no item carried the label, and
-items that already had another label kept it. We have not run 20,000 live.
+items that already had another label kept it.
+
+**Undo of the 19,974 run** (production app, 2026-12-14): started at 01:19 UTC, finished at 03:02 UTC with "Undone: 19974
+of 19974 items are back to what they were before the job (Jira's own history gave each before-value; I re-read every
+item counted as back). Finished." The app's log for the last step reads done=19974, changed-later 0, not-ours 0,
+refused 0. It took many "continue"s (Rovo runs a round of steps, then stops) and two waits for Jira's hourly app
+allowance (just before 02:00 and from 02:47 to 03:00 UTC). Jira's own search afterwards: 0 items with the label. One
+thing to know: about two minutes after the undo started, we also accepted a separate "remove the label" job and
+stopped driving it after it had handed part of its work to Jira. So some of the 19,974 may have lost the label to that
+job rather than to the undo; the undo checked each item against Jira's history and reported none as changed by anyone
+else.
 
 One head-to-head on that 266-item job (BENCHMARK.md, W4), one run each: plain Rovo took about 22 minutes, six rounds and
 six approvals of at most 50 items each (our own wait between rounds is part of that time); an earlier Heavy Lifter build

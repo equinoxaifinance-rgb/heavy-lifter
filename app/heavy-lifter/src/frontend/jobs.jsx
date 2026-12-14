@@ -71,7 +71,7 @@ function App() {
 
   return (
     <Stack space="space.200">
-      <Text>The jobs Heavy Lifter ran on this site in the last 30 days (up to 200), newest first. Each result is the receipt recorded when the job ran. Undo shows its plan first; nothing changes until you choose "Undo now".</Text>
+      <Text>Recent jobs Heavy Lifter ran on this site, newest first (up to 200; a job's record is kept for 30 days after it last changed, and on a site with more than 2,000 stored records some may not be listed). Each result is the receipt recorded when the job ran. Undo shows its plan first; nothing changes until you choose "Undo now".</Text>
       {notice ? <SectionMessage appearance={notice.ok ? 'success' : 'warning'}><Text>{notice.text}</Text></SectionMessage> : null}
       {loadError ? <SectionMessage appearance="error"><Text>Could not read the jobs: {loadError}</Text></SectionMessage> : null}
       {!data && !loadError ? <Spinner label="Reading jobs" /> : null}

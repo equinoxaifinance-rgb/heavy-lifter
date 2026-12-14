@@ -714,6 +714,38 @@ function keepRand(plan, rand) {
 
 const q = (s) => `"${String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`; // quote a name for JQL
 
+/** v31k7 (live 20,000-item run, 2026-12-13): count matches ids-only, but STOP paging once `limit` is reached. Jira's app
+ *  allowance charges a point per item a search returns (Atlassian rate-limiting page, Dec 2026: one 65,000-point hourly
+ *  quota per app, shared by every site), so a full exact count of ~18,000 remaining items on every step used up the
+ *  hour in about one step. Returns the exact count when it is under `limit`, else `limit`. */
+async function countUpTo(jql, limit) {
+  return (await countPaged(jql, limit, EXACT_COUNT_MAX + 1)).n;
+}
+/** v31k8 (Codex round 16 #4): ids-only paging that can stop at `limit` and later RESUME from where it stopped (n, token),
+ *  always with the same page size, so a fallback never restarts a scan it already paid for. */
+async function countPaged(jql, limit, pageSize, n = 0, token = undefined) {
+  do {
+    const body = await searchPage(jql, ['id'], Math.max(1, Math.min(pageSize, limit - n)), token);
+    n += (body.issues || []).length;
+    token = body.nextPageToken;
+  } while (token && n < limit);
+  return { n, token };
+}
+const EXACT_COUNT_MAX = 2000; // v31k7: up to this many matches a progress count is exact (ids paged); above it, Jira's own count
+/** v31k7: a progress count - exact (ids paged) when the answer is small, Jira's own counter when it is large. Large jobs
+ *  stay inside Jira's hourly allowance for apps; "finished" is only ever decided from an exact count. */
+async function progressCount(jql) {
+  const quick = await countPaged(jql, EXACT_COUNT_MAX + 1, EXACT_COUNT_MAX + 1);
+  if (!quick.token) return { count: quick.n, exact: true }; // every match was counted: exact
+  const res = await api.asUser().requestJira(route`/rest/api/3/search/approximate-count`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jql })
+  });
+  if (res.ok) return { count: (await res.json()).count, exact: false };
+  // Jira's counter is unavailable: finish the SAME scan from where it stopped (no restart, same page size).
+  const rest = await countPaged(jql, COUNT_CAP, EXACT_COUNT_MAX + 1, quick.n, quick.token);
+  return { count: rest.n, exact: !rest.token };
+}
+
 /** Count with Jira's fast approximate counter; fall back to exact paging if it is unavailable. */
 async function approxCount(jql) {
   const res = await api.asUser().requestJira(route`/rest/api/3/search/approximate-count`, {
@@ -869,19 +901,33 @@ async function verifiedReceipt(plan, deadline = 0, confirmedKeys = []) {
   // 2026-12-10 16:28Z (live, ITS): the last call edited the final 10 items, Jira answered 2xx for every one, but search
   // still listed all 10 -> the app said "10 still need it" and Rovo looped. So: items Jira itself confirmed in THIS call
   // and that search still lists are "confirmed, index catching up" - done, and the receipt says exactly that.
-  const count = async (skip = []) => (await exactCount(needsJql(plan, skip))).count;
+  // v31k7: progress counts are exact when small, Jira's own count when large (see progressCount).
+  // v31k8 (Codex round 16 #2, #3): the reconciliation with what Jira confirmed in THIS step runs on BOTH paths - the
+  // "still needs it" number always leaves those items out - so a lagging search can never send them to Jira again.
+  // What decides what: "finished" and the "Verified" wording need the count of items still needing it (confirmed ones
+  // left out) to be exact; the "confirmed item by item, search not caught up" sentence needs BOTH counts exact.
+  let approx = false;
+  const count = async (skip = []) => progressCount(needsJql(plan, skip));
   const measure = async () => {
-    const all = await count();
-    const notYetIndexed = confirmedKeys.length ? all - (await count(confirmedKeys)) : 0;
-    return { all, notYetIndexed };
+    const a = await count();
+    if (!confirmedKeys.length) return { all: a.count, left: a.count, notYetIndexed: 0, leftExact: a.exact, lagExact: a.exact };
+    const r = await count(confirmedKeys);
+    // v31k9 (Codex round 17 P1): what is left is the second count ITSELF, never derived from the first - an item that
+    // starts needing the change between the two counts must keep the job unfinished. The difference is only wording.
+    // v31k10 (Codex round 18, inherited from production): two separately sampled counts are not one snapshot, so their
+    // difference cannot say how many of THIS step's confirmed items the search still lists (it claimed 11 from 1). Ask
+    // directly: which confirmed keys does the search still list as needing it? At most that many ids come back.
+    const stillListed = await countUpTo(`(${needsJql(plan)}) AND issue in (${confirmedKeys.join(',')})`, confirmedKeys.length);
+    return { all: a.count, left: r.count, notYetIndexed: stillListed, leftExact: r.exact, lagExact: true };
   };
   let m = await measure();
-  if (m.notYetIndexed > 0 && Date.now() + LAG_WAIT_MS < (deadline || Date.now() + LAG_WAIT_MS + 1)) {
+  if (m.notYetIndexed > 0 && m.lagExact && Date.now() + LAG_WAIT_MS < (deadline || Date.now() + LAG_WAIT_MS + 1)) {
     await new Promise((r) => setTimeout(r, LAG_WAIT_MS));
     m = await measure();
   }
-  const stillNeeding = m.all - m.notYetIndexed; // truly left: search count minus items Jira confirmed but has not indexed yet
-  const lagging = m.notYetIndexed > 0;
+  if (!m.leftExact) approx = true;
+  const stillNeeding = m.left; // truly left: the count with this step's Jira-confirmed items left out (v31k9)
+  const lagging = m.notYetIndexed > 0 && m.lagExact;
   const confirmed = plan.confirmedEdits || 0;
   const searchDone = () => Math.max(0, (plan.needed || 0) - stillNeeding);
   const refused = (plan.skipKeys || []).length;
@@ -891,12 +937,15 @@ async function verifiedReceipt(plan, deadline = 0, confirmedKeys = []) {
   let editableLeft = stillNeeding;
   if (refused) {
     const skip = plan.skipKeys || [];
-    const allE = await count(skip);
-    const notYetE = confirmedKeys.length ? allE - (await count([...skip, ...confirmedKeys])) : 0;
-    editableLeft = allE - notYetE;
+    // v31k8: the items the user can still edit that still need it, with this step's confirmed items left out - one count.
+    const leftE = await count(confirmedKeys.length ? [...skip, ...confirmedKeys] : skip);
+    if (!leftE.exact) approx = true;
+    editableLeft = leftE.count;
   }
   const words = describeChange(plan);
-  let head = stillNeeding === 0
+  let head = approx
+    ? `Jira's count just now: about ${searchDone()} of ${plan.needed} planned work items are done; about ${stillNeeding} ${words.left}. (While more than ${EXACT_COUNT_MAX} are left I use Jira's own count, to stay inside Jira's hourly limit for apps; the item-by-item count takes over near the end, and only it can say the job is finished.)`
+    : stillNeeding === 0
     ? `Verified in Jira just now: every work item in scope ${words.done} (${plan.needed} were planned).`
     : `Verified in Jira just now: ${searchDone()} of ${plan.needed} planned work items are done; ${stillNeeding} ${words.left}.`;
   let line = '';
@@ -915,7 +964,7 @@ async function verifiedReceipt(plan, deadline = 0, confirmedKeys = []) {
   if ((plan.badGiven || []).length) line += ` Jira did not accept the value given for: ${plan.badGiven.join(', ')}.`;
   const asked = Object.entries(plan.neededFields || {});
   if (asked.length) line += ` Jira asks for ${asked.map(([n, vals]) => vals.length ? `${n} (one of: ${vals.join(', ')})` : n).join(' and ')} to make that move. Ask the user for the value(s), then plan again with the same query and fields like "${asked[0][0]} = ..." - only the items not moved yet are picked up.`;
-  let finished = editableLeft <= 0;
+  let finished = editableLeft <= 0 && !approx; // v31k7: never "finished" from Jira's approximate count
   // v26: once the editable work is done, count approved items that still lack the change but no longer match the query -
   // someone changed them after the plan, so the job never touched them. Any size (it was skipped above 5000), and it
   // RESUMES across calls under the time budget (two searches per 1000 approved items); the job is finished only when the
@@ -967,7 +1016,7 @@ async function verifiedReceipt(plan, deadline = 0, confirmedKeys = []) {
   }
   if (!finished && refused) line += ` Of the items you CAN edit, ${editableLeft} ${words.left}.`;
   if (plan.tooManyRefusals && !finished) line += TOO_MANY_REFUSED;
-  return { receipt: head + line, finished, stillNeeding, editableStillNeeding: editableLeft, searchStillLists: m.all, confirmedEdits: confirmed, searchLagging: lagging, refusedByJira: refused, refusedSample: (plan.skipKeys || []).slice(0, 10), otherErrors: (plan.errors || []).slice(0, 10) };
+  return { receipt: head + line, finished, countKind: approx ? 'jira-count' : 'exact', stillNeeding, editableStillNeeding: editableLeft, searchStillLists: m.all, confirmedEdits: confirmed, searchLagging: lagging, refusedByJira: refused, refusedSample: (plan.skipKeys || []).slice(0, 10), otherErrors: (plan.errors || []).slice(0, 10) };
 }
 
 /** Remember one item Jira refused. Each item counts ONCE (a re-seen refusal never inflates the numbers), and past
@@ -1295,7 +1344,8 @@ async function bulkLabel(payload, mode, context, buildDraft = labelDraft) {
     running = await pollTasks(plan);
     let inFlight = inFlightIds(plan);
     // 2. Hand Jira more, if it has free slots and enough is left that is not already in its hands.
-    const remaining = (await exactCount(needsJql(plan, plan.skipKeys || []))).count;
+    // v31k7: only "is there enough left beyond what Jira already holds?" matters here - count no further than that.
+    const remaining = await countUpTo(needsJql(plan, plan.skipKeys || []), inFlight.size + BULK_MIN + 1);
     if (!plan.bulkUnavailable && canBulk(plan) && running < BULK_MAX_TASKS && remaining - inFlight.size > BULK_MIN) {
       bulk = await submitBulk(plan, BULK_MAX_TASKS - running, inFlight);
       running += bulk.submitted;
@@ -2949,12 +2999,16 @@ async function undoChangesAction(payload) {
   const targets = [], previewIds = [];
   let later = 0, already = 0, unwitnessed = 0;
   const laterIds = []; // v31k: named when there is nothing to put back
+  // v31k6 (Codex third standing): items someone already put back since (a teammate's fix) are NAMED in the plan, not
+  // only counted, so the person sees whose work is respected. The run re-reads each against Jira's history first and
+  // writes to it only if that shows it is not back after all (v31k8, Codex round 16 #1: lagging history at plan time).
+  const alreadyIds = [];
   for (const id of ids) {
     const p = planRevertOutside(probe, hist[id], false);
     if (p.skip === 'not-changed-by-job') continue;
     targets.push(id);
     if (p.skip === 'changed-later') { later++; if (!p.witnessed) unwitnessed++; if (laterIds.length < 10) laterIds.push(id); }
-    else if (p.already) already++;
+    else if (p.already) { already++; if (alreadyIds.length < 10) alreadyIds.push(id); }
     else if (previewIds.length < 5) previewIds.push([id, p.before.shown]);
   }
   if (!targets.length) return { nothingToDo: `${person ? person.displayName : 'Nobody'} changed the ${word} on those work items in that time, so there is nothing to put back. Nothing was changed.` };
@@ -2970,6 +3024,7 @@ async function undoChangesAction(payload) {
     const lk = laterIds.length ? (await resolveRefs(laterIds)).map((x) => x.key) : [];
     return { nothingToDo: `Nothing to put back, so nothing was planned or changed. ${later} ${later === 1 ? 'was' : 'were'} changed again since those changes, so ${later === 1 ? 'it is' : 'they are'} left alone${lk.length ? `: ${lk.join(', ')}${later > lk.length ? ', ...' : ''}` : ''}.` };
   }
+  const ak = alreadyIds.length ? (await resolveRefs(alreadyIds)).map((x) => x.key) : [];
   const rand = randomBytes(8).toString('hex');
   for (let n = 0; n * SHARD < targets.length; n++) await saveShard(rand, n, targets.slice(n * SHARD, (n + 1) * SHARD));
   // The person rides in the planId; storage keeps only a one-way fingerprint (no account id, no name).
@@ -2980,7 +3035,7 @@ async function undoChangesAction(payload) {
     total: targets.length, pos: 0, done: 0, later: [], notOurs: 0, refused: [], retry: [], unconfirmed: [], refuseReasons: {}, chunks: 0, status: 'planned', createdAt: new Date().toISOString() });
   const who = person ? `${person.displayName}'s changes` : 'every change to it';
   return {
-    plan: `Put back the ${word} on ${toPut} work item(s) to what each had before ${person ? `${person.displayName}'s first change there since ${utcText(since)}` : utcText(since)}, undoing ${who} up to ${utcText(until)}, from Jira's own history.${person ? '' : ` Changed in that time by: ${whoList()}.`}${later ? ` ${later} were changed again since, so they will be left alone and named.` : ''}${already ? ` ${already} are already back.` : ''}`,
+    plan: `Put back the ${word} on ${toPut} work item(s) to what each had before ${person ? `${person.displayName}'s first change there since ${utcText(since)}` : utcText(since)}, undoing ${who} up to ${utcText(until)}, from Jira's own history.${person ? '' : ` Changed in that time by: ${whoList()}.`}${later ? ` ${later} were changed again since, so they will be left alone and named.` : ''}${already ? ` ${already} ${already === 1 ? 'is' : 'are'} already back (someone put ${already === 1 ? 'it' : 'them'} back since)${ak.length ? `: ${ak.join(', ')}${already > ak.length ? ', ...' : ''}` : ''}; the run re-checks ${already === 1 ? 'it' : 'them'} against Jira's history first and changes ${already === 1 ? 'it' : 'them'} only if that shows ${already === 1 ? 'it is' : 'they are'} not back after all.` : ''}`,
     planId: newPlanId, preview, sample: preview.map((l) => l.split(':')[0]),
     note: 'This puts back changes made by anyone (not only Heavy Lifter jobs). It is itself not undoable with "undo that" - to reverse it, ask for the change again.',
     next: `To go ahead, confirm and I will start it with dryRun false and planId ${newPlanId}.`

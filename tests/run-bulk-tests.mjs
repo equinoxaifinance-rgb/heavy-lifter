@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process'; // harness-fix: suite runs happen in child processes
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.join(here, '..', 'app', 'heavy-lifter', 'src', 'heavy.js');
@@ -788,6 +789,99 @@ async function runBulkSuite(modulePath) {
   const ids3 = Object.values(s.jira.log.tasks).flatMap((t) => t.ids.map(String));
   check('D3 after a 429, the next "continue" fills the free slots with NEW items only', firstTasks === 2 && Object.keys(s.jira.log.tasks).length > 2 && ids3.length === new Set(ids3).size,
     `firstTasks=${firstTasks} nowTasks=${Object.keys(s.jira.log.tasks).length} ids=${ids3.length} unique=${new Set(ids3).size}`);
+
+  // B8 (v31k7, the live 20,000-item run 2026-12-13): Jira charges an app per item a search RETURNS (one hourly allowance
+  // per app). A big job's step must not pull back every remaining id just to count: 4500 items, first step. Measured in
+  // this fake: the fixed step returned 10,904 ids in all; with the old full count at the start of a step 15,103; with exact counts in the receipt 28,911 (4000 handed to Jira's bulk tasks + small counts); a full
+  // exact count adds 4500 more per count. The receipt says it is Jira's count and is not "finished".
+  // CONTROLS: 'progress-exact-always' and 'remaining-full-count' must each FAIL B8.
+  {
+    globalThis.__kvsStore = new Map();
+    const j8 = makeJira({ n: 4500, bulk: 'running' });
+    globalThis.__jira = j8;
+    const m8 = await import(pathToFileURL(modulePath).href + '?t=' + Math.random());
+    const ctx8 = { principal: { accountId: 'user-1' } };
+    const p8 = await m8.bulkAddLabel({ jql: 'project = FAC', label: 'x', dryRun: 'true' }, ctx8);
+    const B8_IDS_MAX = 13000; // between the fixed 10,904 and the nearest broken copy (15,103)
+    const real8 = j8.request; let ids8 = 0, full8 = 0;
+    j8.request = async (p, o, m) => {
+      // v31k8 (Codex round 16 #5): timing-proof measure - a full exact count asks Jira for 5000-id pages; the fixed code
+      // never does during a big step. Counted per request, so slow bulk tasks cannot hide it.
+      if (p.startsWith('/rest/api/3/search/jql') && o && o.method === 'POST' && Number(JSON.parse(o.body).maxResults) >= 5000) full8++;
+      const r = await real8(p, o, m);
+      if (p.startsWith('/rest/api/3/search/jql') && r.ok) { const b = await r.json(); ids8 += (b.issues || []).length; return { ok: true, status: r.status, json: async () => b, text: async () => JSON.stringify(b) }; }
+      return r;
+    };
+    let r8 = {};
+    try { r8 = await m8.bulkAddLabel({ planId: p8.planId, dryRun: 'false' }, ctx8); } catch (err) { r8 = { __threw: String(err && err.message || err) }; }
+    j8.request = real8;
+    console.log('B8 measured ids returned by searches in one big step:', ids8, 'full-page searches:', full8);
+    check('B8 big job: no full 5000-id count page in the step, fewer ids than full exact counts would; receipt says it is Jira\'s count; not finished',
+      full8 === 0 && ids8 <= B8_IDS_MAX && /^Jira's count just now: about /.test(r8.receipt || '') && r8.finished === false && r8.countKind === 'jira-count',
+      `full=${full8} ids=${ids8} receipt=${String(r8.receipt || r8.__threw || '').slice(0, 200)} finished=${r8.finished} kind=${r8.countKind}`);
+  }
+
+  // B10 (v31k9, Codex round 17 P1): the receipt's two counts disagree because one item starts needing the change
+  // between them (first count 0, second count 1). The job must NOT be reported finished. Simulated by letting the
+  // second count (the one that leaves this step's confirmed items out) see one extra item.
+  // CONTROL: 'left-from-clamp' must FAIL B10.
+  {
+    globalThis.__kvsStore = new Map();
+    const j10 = makeJira({ n: 250, bulk: '403' });
+    globalThis.__jira = j10;
+    const m10 = await import(pathToFileURL(modulePath).href + '?t=' + Math.random());
+    const ctx10 = { principal: { accountId: 'user-1' } };
+    const p10 = await m10.bulkAddLabel({ jql: 'project = FAC', label: 'x', dryRun: 'true' }, ctx10);
+    const real10 = j10.request; let injected10 = 0;
+    j10.request = async (p, o, m) => {
+      const r = await real10(p, o, m);
+      if (p.startsWith('/rest/api/3/search/jql') && r.ok && o && o.method === 'POST') {
+        const q = JSON.parse(o.body);
+        if (JSON.stringify(q.fields) === '["id"]' && /issue not in \(/.test(q.jql) && /labels != "x"/.test(q.jql) && !/ORDER BY/.test(q.jql)) {
+          const b = await r.json(); b.issues = [...(b.issues || []), { id: '990001' }]; injected10++;
+          return { ok: true, status: r.status, json: async () => b, text: async () => JSON.stringify(b) };
+        }
+      }
+      return r;
+    };
+    let r10 = {};
+    try { r10 = await m10.bulkAddLabel({ planId: p10.planId, dryRun: 'false' }, ctx10); } catch (err) { r10 = { __threw: String(err && err.message || err) }; }
+    j10.request = real10;
+    check('B10 an item that starts needing the change between the two counts keeps the job unfinished',
+      injected10 > 0 && r10.finished === false && r10.stillNeeding === 4, // 3 Jira refuses (fake default) + the 1 that started needing it
+      `injected=${injected10} finished=${r10.finished} stillNeeding=${r10.stillNeeding} receipt=${String(r10.receipt || r10.__threw || '').slice(0, 200)}`);
+  }
+  // B11 (v31k10, Codex round 18): the first receipt count sees 10 extra items (others changing at that moment) that the
+  // second count does not. None of this step's confirmed items is still listed, so the receipt must NOT say that any
+  // were "confirmed by Jira item by item" while search lags. CONTROL: 'lag-from-difference' must FAIL B11.
+  {
+    globalThis.__kvsStore = new Map();
+    const j11 = makeJira({ n: 250, bulk: '403' });
+    globalThis.__jira = j11;
+    const m11 = await import(pathToFileURL(modulePath).href + '?t=' + Math.random());
+    const ctx11 = { principal: { accountId: 'user-1' } };
+    const p11 = await m11.bulkAddLabel({ jql: 'project = FAC', label: 'x', dryRun: 'true' }, ctx11);
+    const real11 = j11.request; let injected11 = 0;
+    j11.request = async (p, o, m) => {
+      const r = await real11(p, o, m);
+      if (p.startsWith('/rest/api/3/search/jql') && r.ok && o && o.method === 'POST') {
+        const q = JSON.parse(o.body);
+        if (JSON.stringify(q.fields) === '["id"]' && /labels != "x"/.test(q.jql) && !/issue (not )?in \(/.test(q.jql) && !/ORDER BY/.test(q.jql) && j11.log.puts.length > 0) {
+          const b = await r.json(); b.issues = [...(b.issues || []), ...Array.from({ length: 10 }, (_, k) => ({ id: String(991000 + k) }))]; injected11++;
+          return { ok: true, status: r.status, json: async () => b, text: async () => JSON.stringify(b) };
+        }
+      }
+      return r;
+    };
+    let r11 = {};
+    try { r11 = await m11.bulkAddLabel({ planId: p11.planId, dryRun: 'false' }, ctx11); } catch (err) { r11 = { __threw: String(err && err.message || err) }; }
+    j11.request = real11;
+    check('B11 counts that differ for other reasons never become "confirmed by Jira item by item" claims',
+      injected11 > 0 && !/confirmed by Jira item by item/.test(r11.receipt || '') && r11.searchLagging === false,
+      `injected=${injected11} lagging=${r11.searchLagging} receipt=${String(r11.receipt || r11.__threw || '').slice(0, 260)}`);
+  }
+  // (B9 removed v31k8: in this fake the search index catches up before a continue, so the test could not fail -
+  // its control is caught by L3 instead; Codex round 17 re-checks the duplicate-write fix with its own repro.)
   return results;
 }
 
@@ -3287,6 +3381,18 @@ async function runCodexSuite(modulePath) {
   const id77 = e77.jira.issues.find((i) => i.key === 'FAC-1').id;
   check('CX77 an earlier write of unknown outcome keeps its pending mark through a later ok-but-unconfirmed write and a third write', puts77 >= 3 && labelsOf(e77, 'FAC-1') === 'base' && globalThis.__kvsStore.has(`pend:item:${id77}`), S({ puts77, gets77, r77: r77.receipt, pend: globalThis.__kvsStore.has(`pend:item:${id77}`) }));
 
+  // CX81 (v31k6, Codex third standing): an automation (Sam) adds bad81 to FAC-1 and FAC-2; a teammate (Pat) removes it
+  // from FAC-1 by hand. The plan puts back FAC-2 and NAMES FAC-1 as already back; the run leaves FAC-1 as Pat left it.
+  // CONTROL: 'already-unnamed' must FAIL CX81.
+  let e81 = await v7Env(modulePath, { n: 3 });
+  setLabels(e81, ['FAC-1', 'FAC-2'], ['base']);
+  await asSam(e81, async () => { await addL(e81, 'FAC-1', 'bad81'); await addL(e81, 'FAC-2', 'bad81'); });
+  await asSam(e81, () => remL(e81, 'FAC-1', 'bad81'), 'user-4', 'Pat Hand');
+  AGE(e81);
+  const p81 = await e81.h.planUndoChanges({ jql: 'key in (FAC-1, FAC-2)', field: 'labels', since: '1h', person: 'Sam' }, e81.ctx);
+  const r81 = p81 && p81.planId ? await go(e81, p81) : {};
+  check('CX81 a teammate already fixed one item: the plan names it as already back, the run puts back the other and leaves it alone', !!(p81 && p81.planId) && /1 is already back \(someone put it back since\): FAC-1;/.test(String((p81 && p81.plan) || '')) && labelsOf(e81, 'FAC-1') === 'base' && labelsOf(e81, 'FAC-2') === 'base', S({ p81: p81 && (p81.plan || p81.nothingToDo || p81.ask), r81: r81 && r81.receipt, l: ['FAC-1', 'FAC-2'].map((k) => labelsOf(e81, k)) }));
+
   // CX78 (v31k, live test): the only change in the window was overwritten by Pat since. Nothing to put back: a plain
   // answer naming FAC-1, no plan and nothing stored. CONTROL: 'zero-plan-offered' must FAIL CX78.
   let e78 = await v7Env(modulePath, { n: 2 });
@@ -3751,14 +3857,62 @@ async function runReview3Suite(modulePath) {
 
 // If the harness itself breaks (import error, mock gap, mutation no longer applies), we say
 // INCONCLUSIVE and exit 2 - a crash must never read as a pass or as a clean fail of the code.
+// ---------- harness-fix: every suite run happens in its own short-lived node process ----------
+// Each suite does `await import(heavy.js + '?t=' + random)` many times; Node never frees an ES module instance, so one
+// process running the whole battery grew without bound (it needed an 11 GB heap). Now each runXSuite(modulePath) call
+// below runs in a fresh child process (this same file, HL_SUITE_CHILD set) that exits when the suite returns, so its
+// module instances die with it. The suite functions, sandboxes, checks, controls and the report are unchanged;
+// only WHERE each suite call runs changed. Any child failure (throw, crash, no result) = harness error = INCONCLUSIVE.
+if (process.env.HL_SUITE_CHILD) {
+  const [fnName, modPath, resFile] = JSON.parse(process.env.HL_SUITE_CHILD);
+  let out;
+  try {
+    if (!/^run[A-Za-z0-9]*Suite$/.test(fnName)) throw new Error(`not a suite name: ${fnName}`);
+    const fn = eval(fnName); // direct eval: resolves the module's own function declaration of that name
+    if (typeof fn !== 'function') throw new Error(`no suite function ${fnName}`);
+    const res = await fn(modPath);
+    // detail is only ever printed by string concatenation, so String(detail) prints the same text after the JSON trip.
+    out = { ok: true, res: res.map((t) => ({ ...t, detail: t.detail === undefined || typeof t.detail === 'string' ? t.detail : String(t.detail) })) };
+  } catch (e) {
+    out = { ok: false, err: String(e && e.stack || e) };
+  }
+  out.maxRssKb = process.resourceUsage().maxRSS;
+  fs.writeFileSync(resFile, JSON.stringify(out));
+  process.exit(0);
+}
+let hlRuns = 0, hlPeakKb = 0;
+async function inChild(fnName, modulePath) {
+  const resFile = path.join(here, 'sandbox', `.suite-result-${process.pid}-${++hlRuns}.json`);
+  fs.rmSync(resFile, { force: true });
+  const exit = await new Promise((resolve, reject) => {
+    const p = spawn(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url)],
+      { stdio: 'inherit', env: { ...process.env, HL_SUITE_CHILD: JSON.stringify([fnName, modulePath, resFile]) } });
+    p.on('error', reject);
+    p.on('exit', (c, sig) => resolve(sig || c));
+  });
+  let out;
+  try { out = JSON.parse(fs.readFileSync(resFile, 'utf8')); } catch { throw new Error(`${fnName}(${modulePath}): child process left no result (exit ${exit})`); }
+  fs.rmSync(resFile, { force: true });
+  hlPeakKb = Math.max(hlPeakKb, out.maxRssKb || 0);
+  if (!out.ok) throw new Error(`${fnName}(${modulePath}) failed in its child process: ${out.err}`);
+  if (!Array.isArray(out.res)) throw new Error(`${fnName}(${modulePath}): child returned no result list`);
+  return out.res;
+}
+process.on('exit', () => { if (hlRuns) process.stderr.write(`[harness-fix] ${hlRuns} suite runs, each in its own process; peak child RSS ${Math.round(hlPeakKb / 1024)} MB; parent RSS ${Math.round(process.resourceUsage().maxRSS / 1024)} MB
+`); });
 const mutant = (name, from, to) => makeSandbox(name, (c) => { const after = c.replace(from, to); if (after === c) throw new Error(`mutation ${name} did not apply - control is invalid`); return after; });
 let cxReal, cxControls, trReal, trControls, fzReal, fzControls, akReal, akControls, pvReal, pvControls, fmReal, fmControls, twReal, twControls, exReal, exControls, atReal, atControls, jbReal, jbControls, mvReal, mvControls, cpReal, cpControls, clReal, clControls, r4Real, r4Controls, v10Real, v10Controls, rpReal, rpControls, txReal, txControls, rvReal, rvControls, spReal, spControls, gReal, gControls, pReal, pControls, cReal, cControls, xReal, xControls, wReal, wControls, real, broken, bulkReal, bulkControls, attackReal, attackControls, v7Real, v7Controls, zReal, zControls, aReal, aControls, uReal, uControls;
 try {
-  real = await runSuite(makeSandbox('real'));
-  broken = await runSuite(mutant('broken-plan-check', 'if (!plan || plan.mode !== mode) {', 'if (false) {'));
-  bulkReal = await runBulkSuite(makeSandbox('real-bulk'));
+  real = await inChild('runSuite', makeSandbox('real'));
+  broken = await inChild('runSuite', mutant('broken-plan-check', 'if (!plan || plan.mode !== mode) {', 'if (false) {'));
+  bulkReal = await inChild('runBulkSuite', makeSandbox('real-bulk'));
   // Each control breaks ONE bulk safety property; the named test must go red.
   bulkControls = [
+    ['progress-exact-always', '  if (!quick.token) return { count: quick.n, exact: true }; // every match was counted: exact', '  if (true) return { count: (await exactCount(jql)).count, exact: true };', 'B8'],
+    ['no-confirmed-reconcile', '    const r = await count(confirmedKeys);', '    const r = a;', 'L3'],
+    ['left-from-clamp', '  const stillNeeding = m.left; // truly left', '  const stillNeeding = m.all - m.notYetIndexed; // truly left', 'B10'],
+    ['lag-from-difference', 'notYetIndexed: stillListed, leftExact: r.exact, lagExact: true };', 'notYetIndexed: Math.max(0, a.count - r.count), leftExact: r.exact, lagExact: true };', 'B11'],
+    ['remaining-full-count', '    const remaining = await countUpTo(needsJql(plan, plan.skipKeys || []), inFlight.size + BULK_MIN + 1);', '    const remaining = (await exactCount(needsJql(plan, plan.skipKeys || []))).count;', 'B8'],
     ['emails-on', 'sendBulkNotification: false', 'sendBulkNotification: true', 'B1'],
     ['lock-line-dropped', '  if (plan.lockedCount || plan.lockedUnknown) line += ', '  if (false) line += ', 'K3'],
     ['no-inflight-dedupe-bulk', '.filter((id) => !inFlight.has(id))', '.filter(() => true)', 'D3'],
@@ -3771,24 +3925,24 @@ try {
     ['stores-account-id', "status: 'planned', createdAt:", "status: 'planned', requestedBy: accountId, createdAt:", 'P1']
   ];
   for (const c of bulkControls) {
-    const res = await runBulkSuite(mutant('bulk-' + c[0], c[1], c[2]));
+    const res = await inChild('runBulkSuite', mutant('bulk-' + c[0], c[1], c[2]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  attackReal = await runAttackSuite(makeSandbox('real-attack'));
-  v7Real = await runV7Suite(makeSandbox('real-v7'));
-  zReal = await runZSuite(makeSandbox('real-z'));
-  aReal = await runArchiveSuite(makeSandbox('real-archive'));
-  uReal = await runUndoSuite(makeSandbox('real-undo'));
+  attackReal = await inChild('runAttackSuite', makeSandbox('real-attack'));
+  v7Real = await inChild('runV7Suite', makeSandbox('real-v7'));
+  zReal = await inChild('runZSuite', makeSandbox('real-z'));
+  aReal = await inChild('runArchiveSuite', makeSandbox('real-archive'));
+  uReal = await inChild('runUndoSuite', makeSandbox('real-undo'));
   uControls = [
     ['overwrites-later-edits', "  if (idx === 0) return { before };", "  return { before };", 'U2'],
     ['matches-any-change', "    case 'priority': return String(it.to) === String(v.id);", "    case 'priority': return true;", 'U2c'],
     ['undo-not-confirmed', 'return { x, r, wrote: true, ok: await confirmReverted(src, x.key, p.before) };', 'return { x, r, wrote: true, ok: true };', 'U1b']
   ];
   for (const c of uControls) {
-    const res = await runUndoSuite(mutant('u-' + c[0], c[1], c[2]));
+    const res = await inChild('runUndoSuite', mutant('u-' + c[0], c[1], c[2]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  wReal = await runBreak2Suite(makeSandbox('real-w'));
+  wReal = await inChild('runBreak2Suite', makeSandbox('real-w'));
   // Each control puts ONE reviewer finding back; its named test must go red.
   const mutantMany = (name, pairs) => makeSandbox(name, (code) => { for (const [from, to] of pairs) { const after = code.replace(from, to); if (after === code) throw new Error(`mutation ${name} did not apply - control is invalid`); code = after; } return code; });
   wControls = [
@@ -3805,10 +3959,10 @@ try {
     ['archive-batch-not-requeued', [['  if ((plan.inflight || []).length) { plan.retry = [...new Set([...(plan.retry || []), ...plan.inflight])]; plan.inflight = []; }', '']], 'W10']
   ];
   for (const c of wControls) {
-    const res = await runBreak2Suite(mutantMany('w-' + c[0], c[1]));
+    const res = await inChild('runBreak2Suite', mutantMany('w-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  xReal = await runNextStepSuite(makeSandbox('real-x'));
+  xReal = await inChild('runNextStepSuite', makeSandbox('real-x'));
   xControls = [
     ['no-route-search', [['const route2 = await findRoute(key, list, want);', 'const route2 = null;']], 'X1'],
     ['halfway-called-no-path', [["  return 'refused:halfway';\n}", "  return r2;\n}"]], 'X2'],
@@ -3823,10 +3977,10 @@ try {
     ['preview-stored', [["force: true, sourceKind: undoPlan.sourceKind, source: s,", "force: true, sourceKind: undoPlan.sourceKind, source: s, preview: lines,"]], 'X5b']
   ];
   for (const c of xControls) {
-    const res = await runNextStepSuite(mutantMany('x-' + c[0], c[1]));
+    const res = await inChild('runNextStepSuite', mutantMany('x-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  cReal = await runCreateSuite(makeSandbox('real-c'));
+  cReal = await inChild('runCreateSuite', makeSandbox('real-c'));
   cControls = [
     ['batch-too-big', [['const CREATE_BATCH = 50;', 'const CREATE_BATCH = 60;']], 'C1'],
     ['no-duplicate-check', [["const dupe = String(payload.createDuplicates || '').toLowerCase() === 'true' ?", "const dupe = true ?"]], 'C2'],
@@ -3841,10 +3995,10 @@ try {
     ['values-not-checked', [['    if (problems.length) return { ask:', '    if (false) return { ask:']], 'C9']
   ];
   for (const c of cControls) {
-    const res = await runCreateSuite(mutantMany('c-' + c[0], c[1]));
+    const res = await inChild('runCreateSuite', mutantMany('c-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  pReal = await runParentSuite(makeSandbox('real-p'));
+  pReal = await inChild('runParentSuite', makeSandbox('real-p'));
   pControls = [
     ['self-parent-called-not-allowed', [["  return /not valid|does not exist|parent|hierarch|cannot be|sprint/i.test(t) ? `refused:${reason}` : 'refused:not-allowed';", "  return 'refused:not-allowed';"]], 'PR1'],
     ['parent-cleared-the-dead-way', [["    case 'parent': return putOrNamed(key, { fields: { parent: b.key ? { key: b.key } : null } }, 'bad-parent');", "    case 'parent': return putOrNamed(key, b.key ? { fields: { parent: { key: b.key } } } : { update: { parent: [{ set: { none: true } }] } }, 'bad-parent');"]], 'PR2'],
@@ -3855,10 +4009,10 @@ try {
     ['fixversion-undo-missing', [["    case 'fixversion': return putOrNamed(key, { update: { fixVersions: [{ [b.op]: { name: b.name } }] } }, 'no-such-value');\n    default: return 'refused:not-allowed';", "    default: return 'refused:not-allowed';"]], 'PR6']
   ];
   for (const c of pControls) {
-    const res = await runParentSuite(mutantMany('p-' + c[0], c[1]));
+    const res = await inChild('runParentSuite', mutantMany('p-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  gReal = await runRelateSuite(makeSandbox('real-g'));
+  gReal = await inChild('runRelateSuite', makeSandbox('real-g'));
   gControls = [
     ['lost-worklog-posted-again', [["const there = kind === 'worklog' ? await worklogAlreadyThere(plan, id, me) : await commentAlreadyThere(plan, id, me);", "const there = kind === 'worklog' ? false : await commentAlreadyThere(plan, id, me);"]], 'G2'],
     ['worklog-undo-any-entry', [["  const w = ((await r.json()).worklogs || []).find((x) => (!me || (x.author || {}).accountId === me) && Date.parse(x.started) === Date.parse(src.started));", "  const w = ((await r.json()).worklogs || [])[0];"]], 'G3'],
@@ -3869,10 +4023,10 @@ try {
     ['link-words-guessed', [["  return { ask: `This site has no link \"${payload.linkType}\".", "  return { linkType: 'Blocks', dir: 'outward', phrase: 'blocks', target }; return { ask: `This site has no link \"${payload.linkType}\"."]], 'G8']
   ];
   for (const c of gControls) {
-    const res = await runRelateSuite(mutantMany('g-' + c[0], c[1]));
+    const res = await inChild('runRelateSuite', mutantMany('g-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  spReal = await runSprintSuite(makeSandbox('real-sp'));
+  spReal = await inChild('runSprintSuite', makeSandbox('real-sp'));
   spControls = [
     ['sprint-field-hardcoded', [['    const sf = await sprintFieldId();', "    const sf = 'customfield_10020';"]], 'SP1'],
     ['undo-sprint-field-fixed', [["const undoFieldOf = (src) => ((src.kind === 'sprint') ? (src.value || {}).field : src.kind === 'text'", "const undoFieldOf = (src) => ((src.kind === 'sprint') ? 'customfield_10020' : src.kind === 'text'"]], 'SP2'],
@@ -3881,10 +4035,10 @@ try {
     ['backlog-undo-forgets-sprint', [["    case 'sprint': { const t = sprintIds(it.to); const gone = sprintIds(it.from).filter((x) => !t.includes(x)); return { id: gone.length ? gone[gone.length - 1] : null }; }", "    case 'sprint': { return { id: null }; }"]], 'SP5']
   ];
   for (const c of spControls) {
-    const res = await runSprintSuite(mutantMany('sp-' + c[0], c[1]));
+    const res = await inChild('runSprintSuite', mutantMany('sp-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  rvReal = await runReview3Suite(makeSandbox('real-rv'));
+  rvReal = await inChild('runReview3Suite', makeSandbox('real-rv'));
   rvControls = [
     ['route-undo-to-middle', [['    for (let hop = 0; hop < 2 && first + 1 < entries.length; hop++) {', '    for (let hop = 0; hop < 0 && first + 1 < entries.length; hop++) {']], 'RV1'],
     ['sprint-before-from-closed', [["    case 'sprint': { const t = sprintIds(it.to); const gone = sprintIds(it.from).filter((x) => !t.includes(x)); return { id: gone.length ? gone[gone.length - 1] : null }; }", "    case 'sprint': { const f = sprintIds(it.from); return { id: f.length ? f[f.length - 1] : null }; }"]], 'RV2'],
@@ -3901,10 +4055,10 @@ try {
     ['plain-400-crashes', [['      if (!Array.isArray(body.errors) && !(body.issues || []).length) {', '      if (false) {']], 'RV13']
   ];
   for (const c of rvControls) {
-    const res = await runReview3Suite(mutantMany('rv-' + c[0], c[1]));
+    const res = await inChild('runReview3Suite', mutantMany('rv-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  txReal = await runTextSuite(makeSandbox('real-tx'));
+  txReal = await inChild('runTextSuite', makeSandbox('real-tx'));
   txControls = [
     ['text-no-precheck', [["      if (next.same) return 'ok-already';", '']], 'TX1'],
     ['summary-undo-missing', [["    case 'text': return true; // any change", "    case 'text': return false; // any change"]], 'TX2'],
@@ -3918,10 +4072,10 @@ try {
     ['no-chart', [['    ...(groupBy ? { chart:', '    ...(false ? { chart:']], 'TX9']
   ];
   for (const c of txControls) {
-    const res = await runTextSuite(mutantMany('tx-' + c[0], c[1]));
+    const res = await inChild('runTextSuite', mutantMany('tx-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  rpReal = await runOneCardSuite(makeSandbox('real-rp'));
+  rpReal = await inChild('runOneCardSuite', makeSandbox('real-rp'));
   rpControls = [
     ['plan-can-apply', [["    try { r = await planKeyStore.run(fresh, () => fn({ ...(payload || {}), dryRun: 'true', planId: undefined }, context)); }", '    try { r = await planKeyStore.run(fresh, () => fn(payload || {}, context)); }']], 'RP1'],
     ["card-not-checked", [["    if (cardSeal(payload.whatWillHappen, planId) !== want) return", "    if (false) return"]], "RP2"],
@@ -3935,10 +4089,10 @@ try {
     ['stale-lock-blocks', [["    if (Number.isFinite(exp) && exp < Date.now()) { key =", "    if (false) { key ="]], 'RP11']
   ];
   for (const c of rpControls) {
-    const res = await runOneCardSuite(mutantMany('rp-' + c[0], c[1]));
+    const res = await inChild('runOneCardSuite', mutantMany('rp-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  v10Real = await runV10Suite(makeSandbox('real-v10'));
+  v10Real = await inChild('runV10Suite', makeSandbox('real-v10'));
   v10Controls = [
     ['named-board-ignored', [['  if (named) {', '  if (false) {']], 'SJ7'],
     ['board-guessed', [['  if (pick.length === 1) return { board: pick[0], project };', '  if (pick.length >= 1) return { board: pick[0], project };']], 'SJ1'],
@@ -3957,10 +4111,10 @@ try {
     ['request-undo-missing', [["    if (src.kind === 'create' || src.kind === 'request') {", "    if (src.kind === 'create') {"]], 'RQ4']
   ];
   for (const c of v10Controls) {
-    const res = await runV10Suite(mutantMany('v10-' + c[0], c[1]));
+    const res = await inChild('runV10Suite', mutantMany('v10-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  r4Real = await runReview4Suite(makeSandbox('real-r4'));
+  r4Real = await inChild('runReview4Suite', makeSandbox('real-r4'));
   r4Controls = [
     ["seal-ignores-token", [["    if (cardSeal(payload.whatWillHappen, planId) !== want) return", "    if (cardSeal(payload.whatWillHappen, planId.split('.')[0]) !== want && cardSeal(payload.whatWillHappen, planId) !== want) return"], ["    await kvs.set(cardKey(r.planId), cardSeal(card, r.planId),", "    await kvs.set(cardKey(r.planId), cardSeal(card, r.planId.split('.')[0]),"]], "RP8"],
     ["rate-limit-unsure", [["  if (!out.ok && out.maybe) plan.unsure = true;", "  if (!out.ok && out.retry) plan.unsure = true;"]], "RL7"],
@@ -3976,10 +4130,10 @@ try {
     ["lost-request-not-recovered", [["  if ((plan.unknown || []).length && await recoverLostRequests(plan, rand)) await savePlan(rand, plan);\n", ""]], "RQ5"]
   ];
   for (const c of r4Controls) {
-    const res = await runReview4Suite(mutantMany('r4-' + c[0], c[1]));
+    const res = await inChild('runReview4Suite', mutantMany('r4-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  cxReal = await runCodexSuite(makeSandbox('real-cx'));
+  cxReal = await inChild('runCodexSuite', makeSandbox('real-cx'));
   cxControls = [
     ['zero-gets-card', [["    if (!count) return { nothingToDo:", "    if (false) return { nothingToDo:"]], 'CX1'],
     ['read-raw-error', [["catch (e) { const f = friendlySearchError(e); if (f) return f; throw e; } // v29 reads", "catch (e) { throw e; } // v29 reads"]], 'CX18'],
@@ -4059,6 +4213,7 @@ try {
     ['no-pend-mark', [["  if (await foreignPending(id, owner)) return null;\n", "\n"], ["  if (await foreignPending(id, owner)) { await Promise.all(taken.map((k) => kvs.delete(k).catch(() => {}))); return null; }\n", "\n"]], 'CX73'],
     ['refusal-clears-pend', [["const settled = freshMaybe.has(id) && (wroteNow.has(id) || refusedNow.has(id));", "const settled = wroteNow.has(id) || refusedNow.has(id);"]], 'CX75'],
     ['zero-plan-offered', [["  if (!toPut && !already && !unwitnessed) {\n    const lk = laterIds.length", "  if (false) {\n    const lk = laterIds.length"]], 'CX78'],
+    ['already-unnamed', [["${ak.length ? `: ${ak.join(', ')}${already > ak.length ? ', ...' : ''}` : ''}; the run", "; the run"]], 'CX81'],
     ['already-terminal', [["  if (!toPut && !already && !unwitnessed) {", "  if (!toPut && !unwitnessed) {"]], 'CX79'],
     ['witness-ignored', [["  if (!toPut && !already && !unwitnessed) {", "  if (!toPut && !already) {"]], 'CX80'],
     ['maybe-cleared-on-wrote', [["plan.wroteMaybe = (plan.wroteMaybe || []).filter((k) => !(wroteNow.has(k) && freshMaybe.has(k)));", "plan.wroteMaybe = (plan.wroteMaybe || []).filter((k) => !plan.wrote.includes(k));"]], 'CX77'],
@@ -4083,10 +4238,10 @@ try {
     ['mixed-age-as-now', [["      const allNow = stamps.length === pieces && stamps.every((x) => x >= callStart);", "      const allNow = true;"]], 'CX17'],
   ];
   for (const c of cxControls) {
-    const res = await runCodexSuite(mutantMany('cx-' + c[0], c[1]));
+    const res = await inChild('runCodexSuite', mutantMany('cx-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  trReal = await runTrailSuite(makeSandbox('real-tr'));
+  trReal = await inChild('runTrailSuite', makeSandbox('real-tr'));
   trControls = [
     ['before-wrong', [["    return { key: x.key, before: trailCut(job.it.fromString), after: trailCut(jobEnd.it.toString), at: t,\n      undoneAt", "    return { key: x.key, before: trailCut(job.it.toString), after: trailCut(jobEnd.it.toString), at: t,\n      undoneAt"]], 'TR1'],
     ['no-link', [["  return link ? { ...r, changesPage: link,", "  return link && false ? { ...r, changesPage: link,"]], 'TR2'],
@@ -4099,10 +4254,10 @@ try {
     ['any-id-accepted', [["  if (!p || !(p.chunks > 0)) return { notFound:", "  if (false) return { notFound:"]], 'TR7']
   ];
   for (const c of trControls) {
-    const res = await runTrailSuite(mutantMany('tr-' + c[0], c[1]));
+    const res = await inChild('runTrailSuite', mutantMany('tr-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  fzReal = await runFreezeSuite(makeSandbox('real-fz'));
+  fzReal = await inChild('runFreezeSuite', makeSandbox('real-fz'));
   fzControls = [
     ['not-frozen', [["function keepFrozen(plan, issues) {\n  const fz = plan.__frozen;\n  if (!fz) return issues;", "function keepFrozen(plan, issues) {\n  return issues;"]], 'FZ1'],
     ['left-not-named', [["      line += ` ${left} approved item(s) changed after the plan", "      void ` ${left} approved item(s) changed after the plan"]], 'FZ2'],
@@ -4111,10 +4266,10 @@ try {
     ['no-preview', [["    const preview = firstPage.slice(0, 5).map((i) => previewLine(draft, i));", "    const preview = [];"]], 'FZ3']
   ];
   for (const c of fzControls) {
-    const res = await runFreezeSuite(mutantMany('fz-' + c[0], c[1]));
+    const res = await inChild('runFreezeSuite', mutantMany('fz-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  akReal = await runAttackFixSuite(makeSandbox('real-ak'));
+  akReal = await inChild('runAttackFixSuite', makeSandbox('real-ak'));
   akControls = [
     ['undo-fields-readable', [["'source.find', 'source.value.fields'];", "'source.find'];"]], 'AK1'],
     ['status-no-lock', [["  if (!(await takeLock(planId, plan))) return { planId, status: plan.status, busy: true,", "  if (false) return { planId, status: plan.status, busy: true,"]], 'AK2'],
@@ -4126,10 +4281,10 @@ try {
     ['drop-any-lock', [["  if (cur === undefined || cur === null || String(cur).split('|')[1] !== h.owner) return;\n", ""]], 'AK8']
   ];
   for (const c of akControls) {
-    const res = await runAttackFixSuite(mutantMany('ak-' + c[0], c[1]));
+    const res = await inChild('runAttackFixSuite', mutantMany('ak-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  pvReal = await runPrivacySuite(makeSandbox('real-pv'));
+  pvReal = await inChild('runPrivacySuite', makeSandbox('real-pv'));
   pvControls = [
     ['no-seal', [["    const sealedId = await sealNewPlan(r.planId, fresh.k);", "    const sealedId = r.planId;"], ["  return s && plan && plan.status === 'planned'", "  return null && s && plan && plan.status === 'planned'"], ["s && s.k ? { sealed: sealWith(s.k, part) } : part", "part"]], 'PV1'],
     ['missing-key-runs', [["    else plan.sealedNoKey = true;", "    else {}"]], 'PV2'],
@@ -4138,19 +4293,19 @@ try {
     ['receipt-unsealed', [["'dupNames', 'lastReceipt', 'receipt',", "'dupNames', 'receipt',"]], 'PV5']
   ];
   for (const c of pvControls) {
-    const res = await runPrivacySuite(mutantMany('pv-' + c[0], c[1]));
+    const res = await inChild('runPrivacySuite', mutantMany('pv-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  fmReal = await runFormsSuite(makeSandbox('real-fm'));
+  fmReal = await inChild('runFormsSuite', makeSandbox('real-fm'));
   fmControls = [
     ['choice-dropped', [["answer: a.answer || a.choice || ''", "answer: a.answer || ''"]], 'FM1'],
     ['form-name-ignored', [["  const pick = want ? forms.filter((f) => String(f.name || '').toLowerCase().includes(want)) : forms;", "  const pick = forms;"]], 'FM2']
   ];
   for (const c of fmControls) {
-    const res = await runFormsSuite(mutantMany('fm-' + c[0], c[1]));
+    const res = await inChild('runFormsSuite', mutantMany('fm-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  twReal = await runWordsSuite(makeSandbox('real-tw'));
+  twReal = await inChild('runWordsSuite', makeSandbox('real-tw'));
   twControls = [
     ['shared-by-default', [["const wordShare = (share) => (share === 'everyone' ? [{ type: 'authenticated' }] : []);", "const wordShare = (share) => [{ type: 'authenticated' }];"]], 'TW1'],
     ['others-auto-used', [["      out.push({ phrase: p, meaning: f.jql, filterId: String(f.id), mine: !!(me && f.owner && f.owner.accountId === me),", "      out.push({ phrase: p, meaning: f.jql, filterId: String(f.id), mine: true,"]], 'TW2'],
@@ -4159,10 +4314,10 @@ try {
     ['bad-jql-saved', [["      if (k === 'meaning') return { ask: `Jira does not understand that meaning", "      if (false) return { ask: `Jira does not understand that meaning"]], 'TW5']
   ];
   for (const c of twControls) {
-    const res = await runWordsSuite(mutantMany('tw-' + c[0], c[1]));
+    const res = await inChild('runWordsSuite', mutantMany('tw-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  exReal = await runExportSuite(makeSandbox('real-ex'));
+  exReal = await inChild('runExportSuite', makeSandbox('real-ex'));
   exControls = [
     ['csv-unescaped', [["const csvCell = (v) => { const s = String(v ?? ''); return /[\",\\r\\n]/.test(s) ? `\"${s.replace(/\"/g, '\"\"')}\"` : s; };", "const csvCell = (v) => String(v ?? '');"]], 'EX1'],
     ['undo-keeps-file', [["    const r = await send(route`/rest/api/3/attachment/${a.attachmentId}`, undefined, 'DELETE');", "    const r = { ok: true };"]], 'EX2'],
@@ -4170,10 +4325,10 @@ try {
     ['retry-attaches-twice', [["  if (plan.unsure || (plan.chunks || 0) > 1) {", "  if (false) {"]], 'EX4']
   ];
   for (const c of exControls) {
-    const res = await runExportSuite(mutantMany('ex-' + c[0], c[1]));
+    const res = await inChild('runExportSuite', mutantMany('ex-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  atReal = await runAttachSuite(makeSandbox('real-at'));
+  atReal = await inChild('runAttachSuite', makeSandbox('real-at'));
   atControls = [
     ['csv-rows-wrong', [["rows: lines.filter((l) => l.trim()).length - 1,", "rows: lines.length,"]], 'AT1'],
     ['pdf-not-read', [["    parts.push(content.items.map((x) => x.str || '').join(' ').replace(/\\s+/g, ' ').trim());", "    parts.push('');"]], 'AT2'],
@@ -4181,10 +4336,10 @@ try {
     ['size-unchecked', [["  if (a.size > ATT_MAX_BYTES) return", "  if (false) return"]], 'AT3']
   ];
   for (const c of atControls) {
-    const res = await runAttachSuite(mutantMany('at-' + c[0], c[1]));
+    const res = await inChild('runAttachSuite', mutantMany('at-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  jbReal = await runJobsSuite(makeSandbox('real-jb'));
+  jbReal = await inChild('runJobsSuite', makeSandbox('real-jb'));
   jbControls = [
     ['unaccepted-listed', [["    if (!p.chunks) continue; // planned but never accepted: not a job", '']], 'JB1'],
     ['unsorted', [["  rows.sort((x, y) => y.when - x.when);", '']], 'JB1'],
@@ -4193,10 +4348,10 @@ try {
     ['chat-undo-unseen', [["    if (p.undoPlanId && (byId.get(p.undoPlanId) || {}).status === 'done') (leftBy(byId.get(p.undoPlanId)) ? partly : undone).add(id);", '']], 'JB3']
   ];
   for (const c of jbControls) {
-    const res = await runJobsSuite(mutantMany('jb-' + c[0], c[1]));
+    const res = await inChild('runJobsSuite', mutantMany('jb-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  mvReal = await runMoveSuite(makeSandbox('real-mv'));
+  mvReal = await inChild('runMoveSuite', makeSandbox('real-mv'));
   mvControls = [
     ['move-resent', [["    if (task && !task.final) {\n      const q = await readJson(route`/rest/api/3/bulk/queue/${task.taskId}`);", "    if (false) {\n      const q = await readJson(route`/rest/api/3/bulk/queue/${task.taskId}`);"]], 'MV2'],
     ['move-unverified', [["    for (const id of inPlaceOf(now, mv)) { inPlace++;", "    for (const id of mv.ids) { inPlace++;"]], 'MV1'],
@@ -4204,10 +4359,10 @@ try {
     ['subtask-moved', [["  if (subs.length) return { ask:", "  if (false) return { ask:"]], 'MV4']
   ];
   for (const c of mvControls) {
-    const res = await runMoveSuite(mutantMany('mv-' + c[0], c[1]));
+    const res = await inChild('runMoveSuite', mutantMany('mv-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  cpReal = await runCopySuite(makeSandbox('real-cp'));
+  cpReal = await inChild('runCopySuite', makeSandbox('real-cp'));
   cpControls = [
     ['copy-ignored', [["    if (String(payload.copyFrom || '').trim() && !String(payload.items || '').trim()) {", '    if (false) {']], 'CP1'],
     ['copy-dup-guard-on', [["createDuplicates: String(payload.createDuplicates || 'true') };", "createDuplicates: String(payload.createDuplicates || '') };"]], 'CP1'],
@@ -4218,10 +4373,10 @@ try {
     ['copy-type-guessed', [["        if (ts.length > 1) return { ask:", '        if (false) return { ask:']], 'CP2']
   ];
   for (const c of cpControls) {
-    const res = await runCopySuite(mutantMany('cp-' + c[0], c[1]));
+    const res = await inChild('runCopySuite', mutantMany('cp-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
-  clReal = await runCleanSuite(makeSandbox('real-cl'));
+  clReal = await inChild('runCleanSuite', makeSandbox('real-cl'));
   clControls = [
     ['stale-never', [["return Number.isFinite(t) && t < cutoff;", 'return false;']], 'CL1'],
     ['dup-loose', [["const CLEAN_DUP = 0.8;", 'const CLEAN_DUP = 0.1;']], 'CL2'],
@@ -4229,7 +4384,7 @@ try {
     ['unowned-wrong', [["const unowned = items.filter((i) => !(i.fields || {}).assignee);", 'const unowned = items;']], 'CL3']
   ];
   for (const c of clControls) {
-    const res = await runCleanSuite(mutantMany('cl-' + c[0], c[1]));
+    const res = await inChild('runCleanSuite', mutantMany('cl-' + c[0], c[1]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
   aControls = [
@@ -4238,7 +4393,7 @@ try {
     ['unsupported-site-silent', "if (r.status === 403 || r.status === 412 || r.status === 400) { plan.notSupported = r.status; return false; }", "if (r.status === 403 || r.status === 412 || r.status === 400) { return false; }", 'A3']
   ];
   for (const c of aControls) {
-    const res = await runArchiveSuite(mutant('a-' + c[0], c[1], c[2]));
+    const res = await inChild('runArchiveSuite', mutant('a-' + c[0], c[1], c[2]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
   zControls = [
@@ -4252,7 +4407,7 @@ try {
     ['fingerprint-salted-by-key', 'if (person) draft.storedValue = { fingerprint: fingerprint(salt, person.accountId) };', 'if (person) draft.storedValue = { fingerprint: fingerprint(rand, person.accountId) };', 'Z9']
   ];
   for (const c of zControls) {
-    const res = await runZSuite(mutant('z-' + c[0], c[1], c[2]));
+    const res = await inChild('runZSuite', mutant('z-' + c[0], c[1], c[2]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
   // Each control breaks ONE v7 safety property; its named test must go red.
@@ -4265,18 +4420,18 @@ try {
     ['guesses-a-person', 'const pick = exact.length ? exact : people;', 'const pick = (exact.length ? exact : people).slice(0, 1);', 'V3']
   ];
   for (const c of v7Controls) {
-    const res = await runV7Suite(mutant('v7-' + c[0], c[1], c[2]));
+    const res = await inChild('runV7Suite', mutant('v7-' + c[0], c[1], c[2]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
   // Each control puts ONE attack finding back into the code; its named test must go red.
   attackControls = [
-    ['finished-subtracts-refused', 'let finished = editableLeft <= 0;', 'let finished = stillNeeding - refused <= 0;', 'R1'],
+    ['finished-subtracts-refused', 'let finished = editableLeft <= 0 && !approx;', 'let finished = stillNeeding - refused <= 0 && !approx;', 'R1'],
     ['error-means-locked', "if (!em.ok) return { ...c, unchecked: true };", '', 'R2'],
     ['group-by-display-name', 'const g = groupBy ? groupKey(it.fields || {}, groupBy) : \'all\';', 'const g = groupBy ? groupValue(it.fields || {}, groupBy) : \'all\';', 'R3'],
     ['silent-group-cut', 'totalGroups: result.length, groupsShown: Math.min(50, result.length),', '', 'R4']
   ];
   for (const c of attackControls) {
-    const res = await runAttackSuite(mutant('attack-' + c[0], c[1], c[2]));
+    const res = await inChild('runAttackSuite', mutant('attack-' + c[0], c[1], c[2]));
     c.push(res.filter((t) => !t.pass).map((t) => t.name.split(' ')[0]));
   }
 } catch (err) {

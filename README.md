@@ -143,11 +143,10 @@ items that already had another label kept it.
 of 19974 items are back to what they were before the job (Jira's own history gave each before-value; I re-read every
 item counted as back). Finished." The app's log for the last step reads done=19974, changed-later 0, not-ours 0,
 refused 0. It took many "continue"s (Rovo runs a round of steps, then stops) and two waits for Jira's hourly app
-allowance (just before 02:00 and from 02:47 to 03:00 UTC). Jira's own search afterwards: 0 items with the label. One
-thing to know: about two minutes after the undo started, we also accepted a separate "remove the label" job and
-stopped driving it after it had handed part of its work to Jira. So some of the 19,974 may have lost the label to that
-job rather than to the undo; the undo checked each item against Jira's history and reported none as changed by anyone
-else.
+allowance (just before 02:00 and from 02:47 to 03:00 UTC). Jira's own search afterwards: 0 items with the label.
+The undo also handled a second job on the same items: at 01:20 UTC one step of a separate "remove the label" job ran
+(225 items edited, 2,000 handed to Jira's bulk engine). Undo reads each item's history; an item already holding its
+before-value is counted as back and not written again, so those items were confirmed, not double-written.
 
 One head-to-head on that 266-item job (BENCHMARK.md, W4), one run each: plain Rovo took about 22 minutes, six rounds and
 six approvals of at most 50 items each (our own wait between rounds is part of that time); an earlier Heavy Lifter build

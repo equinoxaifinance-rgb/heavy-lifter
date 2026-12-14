@@ -3,11 +3,11 @@
 > Updated 2026-12-13. Production: Jira app 4.20.0, Confluence app 2.4.0 (the same code as test builds 6.47.0 and 2.9.0,
 > tested live on our test site). Install: [Heavy Lifter for Jira](https://developer.atlassian.com/console/install/16662823-3fe8-40d8-8412-15f324a04a74?signature=AYABeDGfk2eluTbAr60KqAxKt%2FQAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBLTg%2F8J%2B8rX%2BzgRiSqgFNiAAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDI1lpHXTz%2BI1OY7lAQIBEIA7NW23%2BCuAe6bYc2UOFonJmp8l4AbSnduR7z%2B6CcVI6z%2Ffz2TDaqcte71XnKlr068pnWnBcU0WY%2FWuDewAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgG7emDe7Ij0eOtDNCm%2BxvzkAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMkDl9I0Sq%2BiUNuH1KAgEQgDtLajZI0z2hFtNskedd8sXxTqZZCgRE040atRUExtul9ax%2Bf%2FcitTo6VUPQDzE1SUI%2B1hdSu3ck23l3fwAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAenKu10Tvp290d474KouICIAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAxfVj%2FeCJ4jpjVNryICARCAO1ur5gtRLVLtodqPWzfpTXWz0weknDgiIJ1rZGOT0pdZW3V1OJTeSprQSZliYxWWRlL%2BwlxuE3pGorWZAgAAAAAMAAAQAAAAAAAAAAAAAAAAABdP73K576dHP1KiypUUv5X%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADKuO1b9zIUwccdRUSy%2FkUbcwA7ZIEWJ%2BHBrGn5pMh%2FrFSD%2BycjtgLYMMXasonKAeqSVC8iqTBo1XiNqI7spgz5Xf5g%3D&product=jira) · [Heavy Lifter for Confluence](https://developer.atlassian.com/console/install/c76898c9-071a-4a6f-9f2d-46e1c2cab230?signature=AYABeKIDqO2JdinN7TSwJ2fFHG4AAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBPjRzTK7uzneurKBRBmHMfAAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDGwe2Nkz6PpYkwaTrAIBEIA7paKnJKeaDsJ9kFZPXSjs92B66aqzgF0QM%2BnfuNigUCy1xtgJTh8%2Fbq0xb66M0IxemLaP9lf7iVJy%2FzYAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgHN7ko4wqVSmJmtPlSdPgBwAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMbsaCdpbTCByUXeK8AgEQgDvpMjY%2B3dAeI2di1ZZxBIWojwV41Kcs012dmKMGQNSgBve5tJ52mpWxQnIOQ9308Ie9BPAMo47BllIC9wAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEATerbegHcD8h%2B3EQEDgfBhcAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAxMG8DWfUr%2FxZCH0ekCARCAO8en7Q2XmCdoU2iV5QzYQA7Mxf7Sk3mY4sLl1AKJnTE%2BkqVTgd39Xu8pDuxjuJEi15Id46B8LdYdD8HOAgAAAAAMAAAQAAAAAAAAAAAAAAAAADBzFgminuIbhS5yKEDJs7D%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADIqsKqCK3rCNW0c884Qr6m6d6WyIFcj0FNvuamzuOYL7il5vz2FUkQ7%2BSm9H3rE3Zlvlc4qvX5tCVUBuoAx5DfG4%2FM%3D&product=confluence).
 
-**One sentence. One approval. 19,974 work items changed, Jira confirmed every one, and one undo put them all back.**
+**One sentence. One approval. 19,974 work items changed, Jira confirmed every one, and undo confirmed every one back.**
 
 **Rovo can finally do the big jobs.** On our live Jira site, one sentence and one approved card changed **19,974 work
-items**; Jira's own search confirmed every one and found nothing outside the job touched. Then "undo that" put all
-19,974 back, each from its own history. That is Heavy Lifter: you ask Rovo in one sentence, approve one card, and it
+items**; Jira's own search confirmed every one and found nothing outside the job touched. Then "undo that"
+checked all 19,974 against Jira's own history and confirmed every one back as it was. That is Heavy Lifter: you ask Rovo in one sentence, approve one card, and it
 does the job as you, checks the result in Jira, and can undo it. When a teammate or an automation makes a bad change across many items, it can put that back too (labels,
 priority, assignee, due date, status and parent), leaving alone anything changed again since.
 
@@ -22,15 +22,15 @@ you afterwards exactly what it changed. Every Heavy Lifter change runs through t
 |---|---|---|
 | 1. **Plan** | Counts exactly which items will change and fixes that list. Shows before → after for the first few. Nothing changes yet. | You see the job before it happens. Items that start matching later are left out and counted. |
 | 2. **One card** | Rovo shows ONE Accept/Decline card. The words Rovo sends back when you accept must be the plan's own words, or nothing runs. | No "shall I go ahead?" loops, and no job runs that you didn't see. |
-| 3. **Run as you** | Every change is made with your own Jira permissions. One job can't run twice at once. A long job resumes where it stopped. | Nothing you couldn't do yourself; nothing done twice. |
+| 3. **Run as you** | Every change is made with your own Jira permissions. One job can't run twice at once. A long job resumes where it stopped. | Nothing you couldn't do yourself, and a stopped job picks up where it left off instead of starting over. |
 | 4. **Check** | After a label, field or status job, Jira is searched again and the receipt says what is true now ("Verified in Jira just now: …"). For comments, work logs, links and watches it counts what Jira accepted. | It doesn't report a change Jira didn't confirm. |
 | 5. **Undo + paper trail** | "undo that" puts back each item's old value from Jira's own history and leaves alone any item whose same field was changed after the job. The answer links to a page listing the items, before → after, and what was undone. | You can check it, and reverse it where Jira allows. |
 
 Read-only questions (counts, totals, backlog clean-up, reading files and forms) skip the card: they change nothing.
 
 **Largest live runs** (production app): one sentence and one card labelled **19,974** work items, verified in Jira at the
-end (0 items outside the query touched; details under "Scale"), which undo then put all back (19,974 of 19,974, 0 left
-with the label); and one card labelled **5,955**, which undo then put all back in 33 minutes. One approval covers the
+end (0 items outside the query touched; details under "Scale"), which undo then confirmed
+all back (19,974 of 19,974, 0 left with the label); and one card labelled **5,955**, which undo then put all back in 33 minutes. One approval covers the
 whole job; a long job moves at Jira's own pace and picks up again with "continue" (see "Honest limits").
 
 ## What you need
@@ -57,7 +57,7 @@ nobody uses yet, like `hl-test`, so you can see exactly what the app did.
 | 3 | Open **See every change** | A Jira page: each item, before → after, when, and what it holds now. It only shows items you can open. |
 | 4 | In Jira, open **ABC-2** and add any other label to it by hand (for example `keep-me`). | Your own edit, after the job. |
 | 5 | Back in the chat: *undo that* | One card. Accept → `hl-test` comes off ABC-1 and ABC-3. **ABC-2 is left alone and named**, because you changed it after the job. Reload the page from step 3: the undone rows show when they were undone. |
-| 6 | No chat needed: open project **ABC** → sidebar → **Heavy Lifter: recent changes**. Pick "Last hour" and "Labels", then **Show changes**. | Every label change from steps 2–5, grouped by who made it, from Jira's own history. **Put back** on a group shows its plan first; nothing changes until you choose "Put back now" (or **Cancel**). |
+| 6 | No chat needed: open project **ABC** → sidebar → **Heavy Lifter: recent changes**. In the query box type `key in (ABC-1, ABC-2, ABC-3)`, pick "Last hour" and "Labels", then **Show changes**. | Every label change from steps 2–5, grouped by who made it, from Jira's own history. **Put back** on a group shows its plan first; nothing changes until you choose "Put back now" (or **Cancel**). |
 
 That's the whole idea in six steps. To see scale, repeat step 2 with *every open work item in ABC* (Atlassian documents
 Rovo agents' Jira bulk actions as limited to 20 work items at a time; one Heavy Lifter plan takes up to 20,000).

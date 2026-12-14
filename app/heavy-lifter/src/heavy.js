@@ -2469,7 +2469,11 @@ async function undoReceipt(plan) {
   if (later.length) line += ` ${later.length} ${later.length === 1 ? 'was' : 'were'} changed ${(plan.source || {}).outside ? 'again after those changes' : 'after the job'} (by you or someone else), so I left ${later.length === 1 ? 'it' : 'them'} as ${later.length === 1 ? 'it is' : 'they are'} (${later.slice(0, 5).join(', ')}${later.length > 5 ? ', ...' : ''}).`;
   const apps = Object.entries(plan.laterApps || {});
   if (apps.length) line += ` ${apps.map(([k]) => k).slice(0, 5).join(', ')} ${apps.length === 1 ? 'was' : 'were'} changed back by an app or automation account (not a person; if it is an automation rule, it may change them back again).`;
-  if (notOurs) line += ` ${notOurs} were not changed by that job (nothing to undo).`;
+  // v31k12 (Codex final audit P0-2): history is matched to the person running the undo. A job someone ELSE ran shows up
+  // here as "not changed by that job" - said plainly, never counted as undone, and the job is not marked undone.
+  if (notOurs) line += (plan.source || {}).outside
+    ? ` ${notOurs} were not changed by that job (nothing to undo).`
+    : ` ${notOurs} ${notOurs === 1 ? 'shows' : 'show'} no change by that job made as you, so I left ${notOurs === 1 ? 'it' : 'them'} alone: if another person ran that job, the person who ran it can undo it.`;
   if ((plan.unreadable || []).length) line += ` ${plan.unreadable.length} could not be read (deleted, or you can no longer open them), so they were not undone.`;
   line += nearestLine(plan);
   if ((plan.unconfirmed || []).length) line += ` ${plan.unconfirmed.length} did not read back as expected yet (I will look again on "continue"): ${plan.unconfirmed.slice(0, 5).join(', ')}.`;
@@ -2608,12 +2612,12 @@ async function undoJob(payload) {
       // already put back is recognised from Jira's history and only counted).
       // Fully undone -> refuse a second undo. An undo that left items behind (Jira refused them, or they were changed
       // later) may be tried again: items already back are recognised from history and only counted.
-      const leftBehind = prev && ((prev.refused || []).length + (prev.later || []).length + (prev.stuck || []).length + (prev.unreadable || []).length); // v29l: unread = left behind
+      const leftBehind = prev && ((prev.refused || []).length + (prev.later || []).length + (prev.stuck || []).length + (prev.unreadable || []).length + (prev.notOurs || 0)); // v29l: unread = left behind; v31k12: not-ours too
       // "continue" only when the earlier undo really has work left or is running right now (measured live 2026-12-11:
       // "an undo is in progress" was said about one with nothing left, so "continue" would have done nothing).
       const workLeft = prev && (prev.pos < prev.total || (prev.retry || []).length || (prev.inflight || []).length || (prev.unconfirmed || []).length || (prev.leaseUntil || 0) > Date.now());
       if (prev && !workLeft && !leftBehind && prev.status !== 'planned') return { cannotUndo: 'That job was already undone.', undoPlanId: src.undoPlanId };
-      if (prev && workLeft && prev.status !== 'planned') return { ask: 'That job already has an undo in progress. Continue that undo in the chat where it started - its answer there holds the plan to continue.', undoInProgress: true }; // v29d: the stored id is the short one (its key lives only in that chat)
+      if (prev && workLeft && prev.status !== 'planned') return { ask: 'That job already has an undo in progress. Continue that undo where it started (its chat, or the Continue button on the jobs page) - that answer holds the plan to continue.', undoInProgress: true }; // v29d: the stored id is the short one (its key lives only in that chat)
     }
     // Undo planning changes the source job (its tasks' progress, its undoPlanId): hold the source job's lock while doing it,
     // so a status check at the same moment cannot save a stale copy over it (review round 2, #5).
@@ -2819,9 +2823,17 @@ async function undoJob(payload) {
     console.log(`[heavy-lifter] undo plan=${rand} source=${plan.sourceKind} pos=${plan.pos}/${plan.total} done=${plan.done} later=${plan.later.length} notOurs=${plan.notOurs} refused=${(plan.refused || []).length} status=${plan.status} ms=${Date.now() - startedAt}`);
   }
   const r = plan.lastReceipt;
-  const leftAlone = (r.changedLater || 0) + (r.refusedByJira || 0) + (r.stuck || 0) + (r.unreadable || 0) + ((plan.noStatusId || []).length);
+  // v31k12 (live smoke 2026-12-14): an item changed after the job is left alone ON PURPOSE - that is the safeguard
+  // working, not a failure. Only items Jira refused, that never read back, that could not be read, or whose earlier
+  // status has no ID are "could not be put back". The two are counted and worded separately.
+  const keptOnPurpose = r.changedLater || 0;
+  const couldNot = (r.refusedByJira || 0) + (r.stuck || 0) + (r.unreadable || 0) + ((plan.noStatusId || []).length) + ((plan.source || {}).outside ? 0 : (r.notChangedByJob || 0));
+  const doneWords = [
+    keptOnPurpose ? `${keptOnPurpose} item(s) changed after the job ${keptOnPurpose === 1 ? 'was' : 'were'} left as ${keptOnPurpose === 1 ? 'it is' : 'they are'} on purpose (named above).` : '',
+    couldNot ? `${couldNot} item(s) could not be put back (named above).` : '',
+  ].filter(Boolean).join(' ');
   const offer = r.changedLater && !plan.force && !(plan.source || {}).outside ? ` The ${r.changedLater} changed after the job can still be put back: if the user wants that, call undo-job with fromPlanId ${planId} and putBackChangedLater true - it first shows each one (what it is now and who changed it) and changes nothing until they confirm.` : '';
-  return { planId, ...r, next: (r.finished ? (leftAlone ? `Finished what can be undone: ${leftAlone} item(s) could not be put back (named above).` : 'Finished.') : plan.throttled ? 'Jira asked me to slow down. Wait a minute or two, then say "continue" - nothing is lost; the undo picks up where it stopped.' : `More remain. Say "continue" and I will do the next part.`) + offer };
+  return { planId, ...r, next: (r.finished ? (doneWords ? `Finished. ${doneWords}` : 'Finished.') : plan.throttled ? 'Jira asked me to slow down. Wait a minute or two, then say "continue" - nothing is lost; the undo picks up where it stopped.' : `More remain. Say "continue" and I will do the next part.`) + offer };
 }
 
 export async function undoJobAction(payload) { return undoJob(payload); }
@@ -4089,7 +4101,7 @@ export async function listJobs() {
   const undone = new Set();
   const partly = new Set(); // v29d: undone except items the undo left alone (changed since, refused, stuck)
   for (const { id, p } of plans) {
-    const leftBy = (u) => ((u.later || []).length + (u.refused || []).length + (u.stuck || []).length + (u.unreadable || []).length) > 0;
+    const leftBy = (u) => ((u.later || []).length + (u.refused || []).length + (u.stuck || []).length + (u.unreadable || []).length + (u.notOurs || 0)) > 0; // v31k12: not-ours = not undone
     if (p.status === 'done' && p.source) (leftBy(p) ? partly : undone).add(planKey(p.source));
     if (p.status === 'done' && (p.args || {}).source) undone.add(planKey(p.args.source));
     if (p.undoneBy) undone.add(id);

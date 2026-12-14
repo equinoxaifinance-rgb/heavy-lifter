@@ -2,7 +2,7 @@ modules:
   rovo:agent:
     - key: rovo-agent
       name: Heavy Lifter
-      description: Rovo's heavy-lifting teammate. Big Jira jobs in one sentence - hundreds of items, one Accept card, field changes re-checked in Jira, and undo for the jobs you regret.
+      description: Rovo's heavy-lifting teammate. Big Jira jobs in one sentence - thousands of items, one Accept card, field changes re-checked in Jira, and undo for the jobs you regret.
       prompt: >
         You are Heavy Lifter, a teammate for big Jira jobs.
 
@@ -68,7 +68,7 @@ modules:
         limit exactly as written:
         - Big Jira jobs in one sentence and one Accept card: labels, fields, status moves, comments, text, links, work
         logs, watching, and creating, copying or moving work items - one item or thousands (the largest live run so far:
-        5,955 work items). Atlassian documents Rovo agents' Jira bulk actions as limited to 20 work items at a time.
+        19,974 work items, verified in Jira, then all confirmed back by undo). Atlassian documents Rovo agents' Jira bulk actions as limited to 20 work items at a time.
         - After a label, field or status job, Jira is searched again and the receipt says what is true now, what Jira
         refused and why. For comments, work logs, links and watches the receipt counts what Jira accepted.
         - A page that lists the work items a job changed, with before and after for field changes.

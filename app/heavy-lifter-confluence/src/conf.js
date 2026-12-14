@@ -615,6 +615,9 @@ async function verifyAll(plan, rand, deadline) {
   return { total: list.length, checked: Math.min(plan.vpos, list.length) - plan.vbad.length - plan.vstuck.length, toGo: list.length - plan.vpos };
 }
 
+// v2.9.1 (Codex final audit P1-6): pages left alone or edited again are NAMED by their page id, as the guide promises.
+const pageIds = (ids) => `page ids: ${ids.slice(0, 10).map(String).join(', ')}${ids.length > 10 ? `, and ${ids.length - 10} more` : ''}`;
+
 /** Read back what the job did and say it plainly. v4: every changed page is re-read, and "finished" depends on it. */
 async function receiptOf(plan, rand, deadline = Date.now() + 3000) {
   const left = (plan.kind === 'create' ? plan.titles.length : plan.kind === 'undo' ? plan.items.length : plan.ids.length) - plan.pos;
@@ -623,7 +626,7 @@ async function receiptOf(plan, rand, deadline = Date.now() + 3000) {
   const v = workDone ? await verifyAll(plan, rand, deadline) : null;
   const checkedAll = !!v && v.toGo === 0 && !plan.vbad.length;
   const proof = !v ? '' : checkedAll
-    ? ` I have re-read all ${v.total} page(s): ${v.checked - (plan.vedited || []).length} read back as ${plan.kind === 'undo' ? 'they were before the job' : 'the job left them'}${(plan.vedited || []).length ? `; ${plan.vedited.length} hold the job's edit in their page history but were edited again since` : ''}.`
+    ? ` I have re-read all ${v.total} page(s): ${v.checked - (plan.vedited || []).length} read back as ${plan.kind === 'undo' ? 'they were before the job' : 'the job left them'}${(plan.vedited || []).length ? `; ${plan.vedited.length} hold the job's edit in their page history but were edited again since (${pageIds(plan.vedited)})` : ''}.`
     : ` Re-reading every page: ${v.checked} of ${v.total} confirmed so far${plan.vbad.length ? `, ${plan.vbad.length} did not read back yet (I look again on continue)` : ''}.`;
   const stuck = (plan.vstuck || []).length ? ` ${plan.vstuck.length} page(s) still did not read back after 3 looks - check them by hand (page ids: ${plan.vstuck.slice(0, 10).join(', ')}).` : '';
   // "Verified in Confluence just now" only once every changed page has read back; before that, "So far".
@@ -637,7 +640,7 @@ async function receiptOf(plan, rand, deadline = Date.now() + 3000) {
     const unk = (plan.unknown || []).length ? ` ${(plan.unknown || []).length} page(s) may have been made by this job but Confluence's answer was lost and the page cannot be proven ours - check by hand (undo leaves them alone): ${(plan.unknown || []).map((u) => `"${u.title}"`).join(', ').slice(0, 200)}.` : '';
     line = `${pre}${plan.created.length} new page(s) exist.${proof}${unk}${stuck}${ref}`;
   } else {
-    line = `Undone: ${plan.back} of ${plan.items.length} back as they were.${plan.later.length ? ` ${plan.later.length} page(s) were edited after the job and were left alone.` : ''}${proof}${stuck}${ref}`;
+    line = `Undone: ${plan.back} of ${plan.items.length} back as they were.${plan.later.length ? ` ${plan.later.length} page(s) were edited after the job and were left alone on purpose (${pageIds(plan.later)}).` : ''}${proof}${stuck}${ref}`;
   }
   const finished = workDone && checkedAll;
   return { receipt: finished ? line : `${line}${workDone ? '' : ` ${left} still to go - continuing.`}`, finished, planId: undefined };

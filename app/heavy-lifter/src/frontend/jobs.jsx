@@ -25,6 +25,9 @@ function App() {
   const [pending, setPending] = useState(null); // the undo plan waiting for "Undo now": { planId, card, of }
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(null);   // { ok, text } shown above the table after an undo
+  // v31k12 (Codex final audit P1-5, ported from recent.jsx v31b/v31c): an undo still unfinished after the page's rounds
+  // (Jira holding it back, or the page lost touch) keeps a Continue button - it is never dropped.
+  const [unfinished, setUnfinished] = useState(null); // planId of an accepted undo that still has work left
 
   const load = async () => {
     try { setData(await invoke('jobs')); setLoadError(null); } catch (e) { setLoadError(String((e && e.message) || e)); }
@@ -41,21 +44,54 @@ function App() {
     else setNotice({ ok: false, text: (r && (r.cannotUndo || r.blocked || r.ask || r.tooBig)) || 'This job cannot be undone.' });
   };
 
+  // Keep a started undo going until it finishes. A refused, blocked or stopped job is final: shown at once (v29d).
+  const keepGoing = async (planId, first) => {
+    let r = first;
+    for (let i = 0; i < 40 && r && r.finished === false && !r.refused && !r.blocked && !r.stopped; i++) {
+      await pause(r.busy || r.throttled ? 4000 : 800);
+      r = await invoke('continue', { planId });
+    }
+    return r;
+  };
+  // lost = the page lost touch with the undo: it may still be running or unfinished, so Continue stays.
+  const report = (planId, r, lost = false) => {
+    const open = lost || !!(r && r.finished === false && !r.refused && !r.blocked && !r.stopped);
+    setUnfinished(open ? planId : null);
+    const more = open ? ' Press Continue to carry on - nothing is lost; the undo picks up where it stopped.' : '';
+    setNotice({ ok: !!(r && (r.finished || r.alreadyDone)), text: `${(r && (r.receipt || r.blocked || r.note)) || 'The undo did not answer.'}${more}` });
+    load();
+  };
+
   // Step 2: run it - with the plan's own card words, exactly as the chat does - and keep going until it is finished.
   const runUndo = async () => {
     setBusy(true);
+    const planId = pending.planId;
     let r = null;
+    let started = false;
     try {
-      r = await invoke('run', { planId: pending.planId, card: pending.card });
-      // A refused, blocked or stopped job is final: show it at once instead of asking again (v29d).
-      for (let i = 0; i < 40 && r && r.finished === false && !r.refused && !r.blocked && !r.stopped; i++) {
-        await pause(r.busy ? 4000 : 800);
-        r = await invoke('continue', { planId: pending.planId });
-      }
-    } catch (e) { r = { blocked: String((e && e.message) || e) }; }
+      const first = await invoke('run', { planId, card: pending.card });
+      started = true;
+      r = await keepGoing(planId, first);
+    } catch (e) {
+      setBusy(false);
+      // The first run never answered: it may not have started, so the plan stays open - "Undo now" again is safe (if it
+      // did start, running it again simply carries it on).
+      if (!started) { setNotice({ ok: false, text: 'Lost touch before the undo answered. Press "Undo now" again: if it already started, it simply carries on.' }); return; }
+      setPending(null);
+      report(planId, { blocked: String((e && e.message) || e) }, true);
+      return;
+    }
     setBusy(false); setPending(null);
-    setNotice({ ok: !!(r && (r.finished || r.alreadyDone)), text: (r && (r.receipt || r.blocked || r.note)) || 'The undo did not answer; refresh to see where it stands.' });
-    load();
+    report(planId, r, false);
+  };
+  // Carry on an accepted undo that is not finished yet (it already ran with its card; this only continues it).
+  const carryOn = async () => {
+    setBusy(true);
+    let r = null;
+    let lost = false;
+    try { r = await keepGoing(unfinished, await invoke('continue', { planId: unfinished })); } catch (e) { r = { blocked: String((e && e.message) || e) }; lost = true; }
+    setBusy(false);
+    report(unfinished, r, lost);
   };
 
   const rows = ((data && data.jobs) || []).map((j) => ({
@@ -73,6 +109,7 @@ function App() {
     <Stack space="space.200">
       <Text>Recent jobs Heavy Lifter ran on this site, newest first (up to 200; a job's record is kept for 30 days after it last changed, and on a site with more than 2,000 stored records some may not be listed). Each result is the receipt recorded when the job ran. Undo shows its plan first; nothing changes until you choose "Undo now".</Text>
       {notice ? <SectionMessage appearance={notice.ok ? 'success' : 'warning'}><Text>{notice.text}</Text></SectionMessage> : null}
+      {unfinished ? <Box><Button appearance="primary" isDisabled={busy} onClick={carryOn}>Continue the undo</Button></Box> : null}
       {loadError ? <SectionMessage appearance="error"><Text>Could not read the jobs: {loadError}</Text></SectionMessage> : null}
       {!data && !loadError ? <Spinner label="Reading jobs" /> : null}
       {data ? (

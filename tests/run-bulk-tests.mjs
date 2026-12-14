@@ -1371,6 +1371,25 @@ async function runBreak2Suite(modulePath) {
   ({ up, ur } = await undo(e, plan.planId));
   check('W9 "finished" never reads as success when items could not be put back: next names the count', ur.finished === true && /9 item\(s\) could not be put back/.test(ur.next || ''), S(ur));
 
+  // W9b (live smoke 2026-12-14) an item left alone ON PURPOSE because it was changed after the job is the safeguard
+  // working: the closing line says so and never calls it "could not be put back".
+  e = await v7Env(modulePath, { n: 10 });
+  plan = await priJob(e);
+  e.jira.cfg.actor = 'someone-else';
+  await e.jira.request('/rest/api/3/issue/FAC-5', { method: 'PUT', body: JSON.stringify({ fields: { priority: { id: '2' } } }) });
+  e.jira.cfg.actor = undefined;
+  ({ up, ur } = await undo(e, plan.planId));
+  check('W9b an item changed after the job is "left as it is on purpose", never "could not be put back"', ur.finished === true && ur.changedLater === 1 && /1 item\(s\) changed after the job was left as it is on purpose/.test(ur.next || '') && !/could not be put back/.test(ur.next || ''), S(ur));
+  // W9c (Codex final audit P0-2) a job ANOTHER person ran: the undo (matched to the person running it) restores nothing,
+  // says who can undo it, and the job is never marked "already undone" - its runner can still undo it.
+  e = await v7Env(modulePath, { n: 10 });
+  e.jira.cfg.actor = 'admin-2';
+  plan = await priJob(e);
+  e.jira.cfg.actor = undefined;
+  ({ up, ur } = await undo(e, plan.planId));
+  const w9cAgain = await e.h.undoJobAction({ fromPlanId: plan.planId });
+  check('W9c undoing a job someone else ran restores nothing, says who can undo it, and is never "already undone"', ur.undone === 0 && ur.notChangedByJob > 0 && /the person who ran it can undo it/.test(ur.receipt || '') && /could not be put back/.test(ur.next || '') && !/already undone/.test(JSON.stringify(w9cAgain)), `ur=${S(ur)} again=${S(w9cAgain)}`);
+
   // W10 (S12) the archive call dies after taking a batch: "continue" archives it, nothing is stuck.
   e = await v7Env(modulePath, { n: 30 });
   plan = await e.h.bulkDelete({ jql: 'project = FAC' }, e.ctx);
@@ -2205,7 +2224,8 @@ async function runJobsSuite(modulePath) {
   const never = await e.h.planAddLabel({ jql: 'project = FAC', label: 'never-run' }, e.ctx);
   // make the order certain AND opposite to storage order: the job whose id sorts first ran two hours ago, the other one hour ago
   const [olderId, newerId] = [a.planId.split('.')[0], cr.planId.split('.')[0]].sort();
-  for (const [id, ago] of [[olderId, 7200000], [newerId, 3600000]]) { const k = 'plan:' + String(id).split('.')[0]; const s = JSON.parse(globalThis.__kvsStore.get(k)); s.lastAppliedAt = Date.now() - ago; globalThis.__kvsStore.set(k, JSON.stringify(s)); }
+  const realWhen = {}; // v31k12: kept so JB3 can put each job's real time window back before its undo
+  for (const [id, ago] of [[olderId, 7200000], [newerId, 3600000]]) { const k = 'plan:' + String(id).split('.')[0]; const s = JSON.parse(globalThis.__kvsStore.get(k)); realWhen[k] = s.lastAppliedAt; s.lastAppliedAt = Date.now() - ago; globalThis.__kvsStore.set(k, JSON.stringify(s)); }
   const l = await e.h.listJobs();
   const jobs = (l && l.jobs) || [];
   const labSt = JSON.parse(globalThis.__kvsStore.get('plan:' + a.planId.split('.')[0]));
@@ -2216,12 +2236,17 @@ async function runJobsSuite(modulePath) {
     S(jobs.map((j) => j.what.slice(0, 40) + '|' + j.status + '|' + j.result.length)));
   check('JB2 the job list carries no account id or person: nothing about who ran a job', !/user-1|accountId/.test(JSON.stringify(l)), S(l));
   // JB3 undo the label job FROM THE CHAT: the page must show it Undone, and the undo itself is marked isUndo (no button).
+  // v31k12 (found by the not-ours fix): JB1 moved each job's lastAppliedAt 1-2 hours into the past to test the order,
+  // which put the job's own Jira history OUTSIDE its time window - the undo then matched nothing (done=0, notOurs=4) and
+  // the old code still showed "Undone". The real window is put back first, so this undo really puts the items back.
+  for (const [k, t] of Object.entries(realWhen)) { const s = JSON.parse(globalThis.__kvsStore.get(k)); s.lastAppliedAt = t; globalThis.__kvsStore.set(k, JSON.stringify(s)); }
   const u = await e.h.planUndoJob({ fromPlanId: a.planId }, e.ctx);
   await go(e, u);
   const l3 = await e.h.listJobs();
   const lab = ((l3 && l3.jobs) || []).find((j) => j.planId === a.planId.split('.')[0]) || {};
   const und = ((l3 && l3.jobs) || []).find((j) => j.planId === u.planId.split('.')[0]) || {};
-  check('JB3 a job undone from the chat shows Undone on the page; the undo row is marked isUndo', lab.undone === true && und.isUndo === true && und.status === 'Finished', S({ lab, und }));
+  const jb3Labels = e.jira.issues.filter((i) => i.labels.has('x')).length;
+  check('JB3 a job undone from the chat shows Undone on the page; the undo row is marked isUndo; the label is really gone', lab.undone === true && und.isUndo === true && und.status === 'Finished' && jb3Labels === 0, S({ lab, und, jb3Labels }));
   return results;
 }
 
@@ -3955,7 +3980,10 @@ try {
     ['windows-breaks-kept', [[".replace(/\\r\\n?/g, '\\n').trim(); // one line-break style", ".trim(); // one line-break style"], ["const want = String(src.text).replace(/\\r\\n?/g, '\\n').trim();", 'const want = String(src.text).trim();'], [".replace(/\\r\\n?/g, '\\n') === want", ' === want']], 'W6'],
     ['undo-twice-allowed', [['    if (src.undoPlanId) {', '    if (false) {']], 'W7'],
     ['stuck-retried-forever', [['if (plan.rechecks[k] >= 3) plan.stuck.push(k); else again.push(k);', 'again.push(k);']], 'W8'],
-    ['finished-reads-as-success', [['  const leftAlone = (r.changedLater || 0) + (r.refusedByJira || 0) + (r.stuck || 0) + (r.unreadable || 0) + ((plan.noStatusId || []).length);', '  const leftAlone = 0;']], 'W9'],
+    ['finished-reads-as-success', [['  const couldNot = (r.refusedByJira || 0) + (r.stuck || 0) + (r.unreadable || 0) + ((plan.noStatusId || []).length) + ((plan.source || {}).outside ? 0 : (r.notChangedByJob || 0));', '  const couldNot = 0;']], 'W9'],
+    ['kept-on-purpose-unsaid', [['  const keptOnPurpose = r.changedLater || 0;', '  const keptOnPurpose = 0;']], 'W9b'],
+    ['kept-called-failure', [['  const couldNot = (r.refusedByJira || 0) + (r.stuck || 0)', '  const couldNot = (r.changedLater || 0) + (r.refusedByJira || 0) + (r.stuck || 0)']], 'W9b'],
+    ['not-ours-called-undone', [[' + (prev.notOurs || 0)); // v29l', '); // v29l']], 'W9c'],
     ['archive-batch-not-requeued', [['  if ((plan.inflight || []).length) { plan.retry = [...new Set([...(plan.retry || []), ...plan.inflight])]; plan.inflight = []; }', '']], 'W10']
   ];
   for (const c of wControls) {
@@ -4143,7 +4171,7 @@ try {
     ['word-403-as-meaning', [["    if (s.status !== 400) return friendlySearchError(e);", "    if (false) return friendlySearchError(e);"]], 'CX23'],
     ['partway-hidden', [["    : sent.length - visible > 0\n", "    : false\n"]], 'CX24'],
     ['partway-no-undo', [["      status: p.status === 'done' ? 'Finished' : p.status === 'stopped' && (p.done || 0) > 0", "      status: p.status === 'done' ? 'Finished' : false"]], 'CX24'],
-    ['partly-as-undone', [["    const leftBy = (u) => ((u.later || []).length + (u.refused || []).length + (u.stuck || []).length + (u.unreadable || []).length) > 0;", "    const leftBy = () => false;"]], 'CX25'],
+    ['partly-as-undone', [["    const leftBy = (u) => ((u.later || []).length + (u.refused || []).length + (u.stuck || []).length + (u.unreadable || []).length + (u.notOurs || 0)) > 0; // v31k12: not-ours = not undone", "    const leftBy = () => false;"]], 'CX25'],
     ['query-unchecked', [["    if (c.state === 'bad') {", "    if (false) {"]], 'CX26'],
     ['status-unchecked', [["    if (sc.state === 'bad') return { ask: `Jira does not know a status", "    if (false) return { ask: `Jira does not know a status"]], 'CX27'],
     ['sprint-unchecked', [["    if (sc.state === 'bad') return { ask: `Jira has no sprint called", "    if (false) return { ask: `Jira has no sprint called"]], 'CX28'],
@@ -4159,7 +4187,7 @@ try {
     ['plan-on-unchecked', [["    if (pre && pre.unchecked) return { retryLater:", "    if (false) return { retryLater:"]], 'CX29'],
     ['sprint-failure-as-sprint', [["    if (sp.ask || sp.retryLater || sp.blocked) return sp; // v29k", "    if (sp.ask) return sp; // v29k"], ["draft.ask || draft.retryLater || draft.blocked) return draft;", "draft.ask) return draft;"]], 'CX34'],
     ['scan-ignores-deadline', [["  const until = Math.min(started + LOCK_SCAN_MS, (planKeyStore.getStore() || {}).deadline || Infinity); // v29l", "  const until = started + LOCK_SCAN_MS; // v29l"]], 'CX36'],
-    ['unread-not-left-behind', [["(prev.stuck || []).length + (prev.unreadable || []).length); // v29l: unread = left behind", "(prev.stuck || []).length); // v29l: unread = left behind"]], 'CX37'],
+    ['unread-not-left-behind', [["(prev.stuck || []).length + (prev.unreadable || []).length + (prev.notOurs || 0)); // v29l", "(prev.stuck || []).length + (prev.notOurs || 0)); // v29l"]], 'CX37'],
     ['count-past-deadline', [["l.count = Date.now() > until ? null : await approxCount(", "l.count = false ? null : await approxCount("]], 'CX38'],
     ['scan-skip-silent', [["      ...(scan.unchecked ? { lockCheck:", "      ...(false ? { lockCheck:"]], 'CX36'],
     ['later-blames-others', [["'after the job'} (by you or someone else), so I left", "'by someone else after the job'}, so I left"]], 'CX39'],

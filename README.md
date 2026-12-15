@@ -1,6 +1,6 @@
 # Heavy Lifter — judges' guide
 
-> Updated 2026-12-15. Production: Jira app 4.32.0 (deployed 2026-12-15 and tested live on our test site that day:
+> Updated 2026-12-15. Production: Jira app 4.34.0 (deployed 2026-12-15 and tested live on our test site that day:
 > label, priority and status jobs and their undos; comment, work-log and link jobs and their undos; a 283-item job; an
 > edited comment and an edited work log, each kept by undo; a refused delete; a comment hidden from the person undoing;
 > two undos of one job from two chats),
@@ -24,10 +24,10 @@ you afterwards exactly what it changed. Every Heavy Lifter change runs through t
 
 | Step | What happens | Why it matters |
 |---|---|---|
-| 1. **Plan** | Counts exactly which items will change and fixes that list. Shows before → after for the first few. Nothing changes yet. | You see the job before it happens. Items that start matching later are left out and counted. |
+| 1. **Plan** | Counts exactly which items the job will act on and fixes that list (items already as asked are skipped). Shows before → after for the first few. Nothing changes yet. | You see the job before it happens. Items that start matching later are left out and counted. |
 | 2. **One card** | Rovo shows ONE Accept/Decline card. The words Rovo sends back when you accept must be the plan's own words, or nothing runs. | No "shall I go ahead?" loops, and no job runs that you didn't see. |
 | 3. **Run as you** | Every change is made with your own Jira permissions. One job can't run twice at once. A long job resumes where it stopped. | Nothing you couldn't do yourself, and a stopped job picks up where it left off instead of starting over. |
-| 4. **Check** | After a label, field or status job, Jira is searched again and the receipt says what is true now ("Verified in Jira just now: …"). For comments, work logs, links and watches it counts what Jira accepted. | It doesn't report a change Jira didn't confirm. |
+| 4. **Check** | After a label, field or status job, Jira is searched again and the receipt says what is true now ("Verified in Jira just now: …"). For comments, work logs, links, watches and summary/description edits it counts what Jira accepted. | It doesn't report a change Jira didn't confirm. |
 | 5. **Undo + paper trail** | "undo that" puts back each item's old value from Jira's own history and leaves alone any item whose same field was changed after the job; a job's comment or work log that someone edited afterwards is kept and named. (A link is removed and a watch change reversed as they stand; see "Honest limits" for these and for releases.) The answer links to a page listing the items, before → after, and what was undone. | You can check it, and reverse it where Jira allows. |
 
 Read-only questions (counts, totals, backlog clean-up, reading files and forms) skip the card: they change nothing.
@@ -56,7 +56,7 @@ nobody uses yet, like `hl-test`, so you can see exactly what the app did.
 
 | # | Type in Rovo chat (with your own project and keys) | What you should see |
 |---|---|---|
-| 1 | *How many open work items are in ABC, by status?* | An exact count from Jira (read-only, up to 200,000 items), not an estimate. |
+| 1 | *How many open work items are in ABC, by status?* | A count by status computed from Jira (read-only), not an estimate (a breakdown reads up to 10,000 items and says when more exist; a plain count is exact up to 200,000). |
 | 2 | *Add the label hl-test to ABC-1, ABC-2 and ABC-3* | ONE card with the count and the first before → after lines. Accept → a receipt checked against Jira, and a **See every change** link. |
 | 3 | Open **See every change** | A Jira page: each item, before → after, when, and what it holds now. It only shows items you can open. |
 | 4 | In Jira, open **ABC-2** and add any other label to it by hand (for example `keep-me`). | Your own edit, after the job. |
@@ -70,9 +70,11 @@ Rovo agents' Jira bulk actions as limited to 20 work items at a time; one Heavy 
 - *Clean up the ABC backlog: what's stale, duplicated or unowned?* — read-only report computed by code (looks at up to the
   3,000 oldest open items; "stale" = not updated for 90 days; duplicates are "likely", by shared words).
 - *What does the file on ABC-1 say?* [a PDF or text file attached to the item, up to 2 MB / 20 pages] — the file's own
-  text, up to its first 15,000 characters (marked when cut), read within about 18 seconds (the pages read are reported). A
-  scanned PDF with no text layer is reported as such.
-- *What does the form on ABC-1 say?* [Jira or JSM forms on the item] — the form's answers.
+  text, up to its first 15,000 characters (marked when cut). New pages stop being started after about 18 seconds, and the
+  pages read are reported. If no text is found on the pages read, it says so (probably a scan); if no page could be read
+  in time, it says that instead.
+- *What does the form on ABC-1 say?* [Jira or JSM forms on the item] — the answers of up to 5 forms (it says when there
+  are more), up to 100 answers per form.
 - *Remember: urgent means priority = High* — a **team word**, saved as a Jira filter you own. It's private to you unless
   you say to share it with everyone on the site. A new chat uses it and says so. *Forget the team word urgent* retires it.
 - *Set the priority of ABC-1 and ABC-2 to Low*, *assign them to me*, *move them to Done* — same card, same undo.
@@ -83,12 +85,13 @@ Rovo agents' Jira bulk actions as limited to 20 work items at a time; one Heavy 
   *write release notes for version 1.0*. Starting or completing a sprint can't be undone; the card says so.
 - Service requests [Jira Service Management] — one request per line.
 - **Jira Settings → Apps → Heavy Lifter jobs** [admins] — recent jobs on the site (up to 200, from the
-  first 2,000 stored plans) with their recorded results, each with an Undo that shows its plan first. A comment job's
+  first 2,000 stored plans) with their recorded results, and an Undo (it shows its plan first) on finished jobs that are
+  not undone yet. A comment job's
   words are sealed with a key only the chat that ran it holds, so undo a comment job from that chat (the page says so).
   From another chat, Heavy Lifter asks for the job's Plan ID (shown on the job's card).
 - *Who changed the labels on ABC-1, ABC-2 and ABC-3 in the last 3 hours, and what did they change?* — read-only: who changed
-  which field on how many items, automation accounts marked, straight from Jira's own history (up to 1,000 items). Each
-  group comes with the exact inputs to put it back.
+  which field on how many items, automation accounts marked, straight from Jira's own history (up to 1,000 items; the 10
+  largest groups are shown). Each group shown comes with the exact inputs to put it back.
 - *Put back the label changes Automation for Jira made on those items* — undo changes made by **anyone**, not only Heavy
   Lifter: labels, priority, assignee, due date, status or parent. One card. Every change in that window is undone (or only
   one named person's); an item changed again since is left alone and named. Try it: add a label to ABC-1 by hand, then
@@ -129,8 +132,8 @@ the use cases behind **13 of them, 499 votes**:
 - Not answered: Confluence databases (ROVO-230), reading images (ROVO-388).
 
 ## Scale, and what we have actually run
-Limits in the code: labels, fields and status up to 20,000 items per plan; create and move up to 1,000; CSV export up to
-2,000. Run live on our test site: all 266 items of one project behind one card, then undone (2026-12-11), and about 5,000
+Limits in the code: labels, fields and status up to 20,000 items per plan; summary/description edits, comments, work
+logs, links and watches up to 10,000; create and move up to 1,000; CSV export up to 2,000. Run live on our test site: all 266 items of one project behind one card, then undone (2026-12-11), and about 5,000
 items in another project (2026-12-10).
 
 **The clean run: one job, one undo** (production app, 2026-12-14). One sentence: *Add the label hl-20k3 to every work item
@@ -259,9 +262,10 @@ shows it); a key Confluence doesn't know is named back to you, with the spaces y
   shows that comment only after both reads, the job posts it a second time; undo then removes both copies and says so.
 - Comment jobs started before Heavy Lifter Jira 4.27.0 have no stamp. Their undo matches your comments with the job's
   text from the job's time, reading every page the same way. An item with two or more such comments is left alone and
-  named, because Heavy Lifter cannot tell which one the job wrote; a job comment edited afterwards (words or formatting)
-  is left and named. A same-text comment you wrote by hand within the job's time, on an item where the job's own comment
-  is gone, is taken as the job's.
+  named, because Heavy Lifter cannot tell which one the job wrote. A job comment edited afterwards is left alone: one
+  reformatted is named as changed after the job; one whose words changed no longer matches, so it is named with the
+  general "no longer shows the job's comment" line. A same-text comment you wrote by hand within the job's time, on an
+  item where the job's own comment is gone, is taken as the job's.
 - When Jira loses its reply to a create request, Heavy Lifter looks the lines up by the job's own stamp among the items
   you created in that project. Jira's search must list them within 15 minutes; if it lags longer, or if a different
   person continues your create job, a line can be created twice or left out of its undo.

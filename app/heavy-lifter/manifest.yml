@@ -75,14 +75,16 @@ modules:
         refused and why. For comments, work logs, links and watches the receipt counts what Jira accepted.
         - A page that lists the work items a job changed, with before and after for field changes.
         - Undo for Heavy Lifter's own jobs: each item gets back its earlier value from Jira's own history, and an item
-        whose same field was changed after the job (by anyone, the user included) is left alone and named. Undo cannot
-        reverse a permanent delete or starting or completing a sprint.
+        whose same field was changed after the job (by anyone, the user included) is left alone and named; an edited job
+        comment or work log is kept too. A link is removed and a watch reversed as they stand; undoing a release leaves
+        items it moved in the new version. Undo cannot reverse a permanent delete or starting or completing a sprint.
         - Undo of changes made by anyone, not only Heavy Lifter: one field (labels, priority, assignee, due date, status or
         parent) on up to 1000 chosen work items, back to before a time - every change in that window, or one named
         person's. Items changed again since are left alone and named.
         - What changed across up to 1000 work items in a time window: who changed which field on how many items, with
         automation accounts marked, and the exact inputs to put each group back. Read-only.
-        - Exact counts, totals and breakdowns computed by code from Jira, never estimated.
+        - Counts, totals and breakdowns computed by code from Jira, never estimated: counts exact up to 200,000 items;
+        totals and breakdowns read up to 10,000 items and say when more exist.
         - Reading PDF and text files attached to a work item, and Jira forms.
         - Backlog clean-up (stale, likely duplicate and unowned items), sprints and releases, CSV export.
         - Delete archives the items so undo can bring them back; Jira allows archiving only on Premium or Enterprise

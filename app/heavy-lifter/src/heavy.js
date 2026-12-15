@@ -42,14 +42,14 @@ async function exactCount(jql) {
 }
 
 /** Every matching work item with the requested fields (100 per page, up to FIELD_CAP). */
-async function fetchAll(jql, fields) {
+async function fetchAll(jql, fields, cap = FIELD_CAP) {
   const items = [];
   let token;
   do {
     const body = await searchPage(jql, fields, FIELD_PAGE, token);
     for (const i of body.issues || []) items.push(i);
     token = body.nextPageToken;
-  } while (token && items.length < FIELD_CAP);
+  } while (token && items.length < cap);
   return { items, capped: !!token };
 }
 
@@ -173,9 +173,12 @@ async function listWorkItemsRaw(payload) {
   const limit = Math.min(Number(payload.limit) || 500, 1000);
   if (!jql) return 'Which work items? Tell me a project or some work item keys.';
   const total = await exactCount(jql);
-  const { items } = await fetchAll(jql, ['summary', 'status', 'assignee']);
+  // v31k44 (live test 2026-12-15: "list every work item" in a 30,989-item project read 10,000 items to show 1,000 and
+  // Jira answered 429): read only the rows that are shown - the exact total comes from the id-only count above.
+  const { items } = await fetchAll(jql, ['summary', 'status', 'assignee'], limit);
   const rows = items.slice(0, limit).map((i) => `${i.key} | ${(i.fields.status || {}).name || ''} | ${(i.fields.assignee || {}).displayName || 'Unassigned'} | ${i.fields.summary || ''}`);
-  return { exactTotal: total.count, listed: rows.length, complete: rows.length === total.count, rows: rows.join('\n') };
+  // v31k43 (twenty-seventh Codex audit #4): a count that hit the counting cap is a lower bound - said so, never "exact".
+  return { exactTotal: total.count, ...(total.capped ? { totalIsAtLeast: true, totalNote: `At least ${total.count} work items match (counting stops at ${COUNT_CAP}).` } : {}), listed: rows.length, complete: !total.capped && rows.length === total.count, rows: rows.join('\n') };
 }
 
 // =====================================================================================
@@ -1075,12 +1078,16 @@ async function verifiedReceipt(plan, deadline = 0, confirmedKeys = []) {
         const lack = (await collectIds(`${inSet} AND ${needsClause(plan)}`, SHARD)).ids;
         const match = new Set((await collectIds(`${inSet} AND (${plan.jql}) AND ${needsClause(plan)}`, SHARD)).ids);
         const cand = lack.filter((x) => !match.has(String(x)));
+        let unread = false;
         for (let c = 0; c < cand.length; c += 10) {
           const part = cand.slice(c, c + 10);
-          if (Date.now() > stopAt) { cnt += part.length; continue; } // no time left to read them: counted as before
+          // v31k43 (twenty-seventh Codex audit #2): out of time before every candidate was read directly - this piece stays
+          // UNCHECKED (the receipt says the check continues), never counted as "changed after the plan" unread.
+          if (Date.now() > stopAt) { unread = true; break; }
           const held = await Promise.all(part.map((x) => holdsChangeNow(plan, x)));
           cnt += held.filter((h) => h !== true).length; // unreadable (null) stays counted - never assumed done
         }
+        if (unread) { delete plan.leftBy[n]; delete plan.leftAt[n]; break; }
       }
       plan.leftBy[n] = cnt;
       plan.leftAt[n] = Date.now(); // v28: when this piece was counted
@@ -2877,7 +2884,9 @@ async function undoOneWorklog(src, id, me) {
   // v31k42 (live test 2026-12-15: a work log a teammate edited after the job - 30m changed to 45m - was deleted by undo).
   // Jira stamps "updated" on every edit (a job's own entry reads updated = created, measured live), so an edited entry is
   // left as it is and named. It is read again right before the delete, like a job comment, so a late edit is kept too.
-  const edited = (x) => toMs(x.updated) - toMs(x.created) > 2000;
+  // v31k43 (twenty-seventh Codex audit #1): ANY difference counts as an edit - live, Jira wrote updated = created exactly
+  // on a job's own entries, so this can only err toward keeping an entry (named), never toward deleting an edited one.
+  const edited = (x) => toMs(x.updated) !== toMs(x.created);
   if (edited(w)) return { skip: 'changed-later' };
   let g;
   try { g = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/worklog/${w.id}`); } catch { return { result: 'retry:network' }; }
@@ -4811,7 +4820,8 @@ export async function readAttachment(payload) {
   const text = parts.join('\n\n');
   const notes = [];
   if (read < pages) notes.push(`Read ${read} of ${pages} pages${pages > ATT_MAX_PAGES ? ` (I read up to ${ATT_MAX_PAGES})` : ' (time limit)'}.`);
-  if (!text.trim()) notes.push('This PDF has no text layer (probably a scan or images only), so there is no text to read.');
+  // v31k43 (twenty-seventh Codex audit): no page read in time is not the same as "no text layer".
+  if (!text.trim()) notes.push(read === 0 && pages > 0 ? 'No page could be read within the time limit, so there is no text yet - ask again.' : 'No text was found on the pages read (probably a scan or images only).');
   return { ...base, pages, pagesRead: read, text: text.slice(0, ATT_TEXT_CAP), truncated: text.length > ATT_TEXT_CAP, ...(notes.length ? { note: notes.join(' ') } : {}) };
 }
 

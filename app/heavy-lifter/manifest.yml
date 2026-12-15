@@ -830,7 +830,7 @@ modules:
       name: Release notes for a version
       function: release-notes-fn
       actionVerb: GET
-      description: Lists the work items in a version (up to 200), grouped by type, with what is not done yet and the totals (exact up to 2,000 items, Jira's approximate count above) - for release notes.
+      description: Lists the work items in a version (up to 200), grouped by type, with what is not done yet and the totals (exact up to 2,000 items; above that usually Jira's approximate count, said as "about") - for release notes.
       inputs:
         project:
           title: Project key

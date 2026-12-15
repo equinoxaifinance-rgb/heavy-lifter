@@ -1,6 +1,6 @@
 # Heavy Lifter — judges' guide
 
-> Updated 2026-12-15. Production: Jira app 4.34.0 (deployed 2026-12-15 and tested live on our test site that day:
+> Updated 2026-12-15. Production: Jira app 4.35.0 (deployed 2026-12-15 and tested live on our test site that day:
 > label, priority and status jobs and their undos; comment, work-log and link jobs and their undos; a 283-item job; an
 > edited comment and an edited work log, each kept by undo; a refused delete; a comment hidden from the person undoing;
 > two undos of one job from two chats),
@@ -20,15 +20,16 @@ use cases behind 13 open requests on Atlassian's own public Rovo tracker (499 vo
 
 In our own test (one run, 266 items, BENCHMARK.md), plain Rovo added a label 50 items at a time: six approvals and
 about 22 minutes (Atlassian documents Rovo agents' Jira bulk actions as limited to 20 work items at a time). Rovo also can't read a PDF attached to an item or show
-you afterwards exactly what it changed. Every Heavy Lifter change runs through the same five steps:
+you afterwards exactly what it changed. A Heavy Lifter change runs through these five steps (what the plan previews
+depends on the job):
 
 | Step | What happens | Why it matters |
 |---|---|---|
-| 1. **Plan** | Counts exactly which items the job will act on and fixes that list (items already as asked are skipped). Shows before → after for the first few. Nothing changes yet. | You see the job before it happens. Items that start matching later are left out and counted. |
+| 1. **Plan** | Counts exactly which items the job targets and fixes that list (items already as asked are skipped, when the plan is made or when the job runs). Shows before → after, or sample items, for the first few. Nothing changes yet. | You see the job before it happens. Items that start matching later are left out and counted. |
 | 2. **One card** | Rovo shows ONE Accept/Decline card. The words Rovo sends back when you accept must be the plan's own words, or nothing runs. | No "shall I go ahead?" loops, and no job runs that you didn't see. |
 | 3. **Run as you** | Every change is made with your own Jira permissions. One job can't run twice at once. A long job resumes where it stopped. | Nothing you couldn't do yourself, and a stopped job picks up where it left off instead of starting over. |
 | 4. **Check** | After a label, field or status job, Jira is searched again and the receipt says what is true now ("Verified in Jira just now: …"). For comments, work logs, links, watches and summary/description edits it counts what Jira accepted. | It doesn't report a change Jira didn't confirm. |
-| 5. **Undo + paper trail** | "undo that" puts back each item's old value from Jira's own history and leaves alone any item whose same field was changed after the job; a job's comment or work log that someone edited afterwards is kept and named. (A link is removed and a watch change reversed as they stand; see "Honest limits" for these and for releases.) The answer links to a page listing the items, before → after, and what was undone. | You can check it, and reverse it where Jira allows. |
+| 5. **Undo + paper trail** | "undo that" puts back each item's old value from Jira's own history and leaves alone any item whose same field was changed after the job; a job comment whose words or formatting now differ, and a job work log edited afterwards, are kept and named. Undo a job as the person who ran it. (A link is removed and a watch change reversed as they stand; see "Honest limits" for these and for releases.) The answer links to a page listing the items, before → after, and what was undone. | You can check it, and reverse it where Jira allows. |
 
 Read-only questions (counts, totals, backlog clean-up, reading files and forms) skip the card: they change nothing.
 
@@ -88,7 +89,8 @@ Rovo agents' Jira bulk actions as limited to 20 work items at a time; one Heavy 
   first 2,000 stored plans) with their recorded results, and an Undo (it shows its plan first) on finished jobs that are
   not undone yet. A comment job's
   words are sealed with a key only the chat that ran it holds, so undo a comment job from that chat (the page says so).
-  From another chat, Heavy Lifter asks for the job's Plan ID (shown on the job's card).
+  From another chat, Heavy Lifter asks for the job's Plan ID (shown on the job's card). Undo reads Jira's history for
+  changes made by the person undoing, so undo a job as the person who ran it; anyone else is told to ask them.
 - *Who changed the labels on ABC-1, ABC-2 and ABC-3 in the last 3 hours, and what did they change?* — read-only: who changed
   which field on how many items, automation accounts marked, straight from Jira's own history (up to 1,000 items; the 10
   largest groups are shown). Each group shown comes with the exact inputs to put it back.
@@ -97,7 +99,8 @@ Rovo agents' Jira bulk actions as limited to 20 work items at a time; one Heavy 
   one named person's); an item changed again since is left alone and named. Try it: add a label to ABC-1 by hand, then
   ask *put back the label changes I made by hand in the last 10 minutes on ABC-1*.
 - **Project sidebar → Heavy Lifter: recent changes** — the same as a screen: pick the time and the field, then **Put back**
-  on any group. It shows the plan first; nothing changes until you choose "Put back now".
+  on a group whose field it can put back (labels, priority, assignee, due date, status, parent). It shows the plan
+  first; nothing changes until you choose "Put back now".
 
 Tips from our own testing:
 - If you ask from inside a work item, Rovo may fill in that item's project. Name the project when it matters.
@@ -242,8 +245,8 @@ shows it); a key Confluence doesn't know is named back to you, with the spaces y
 - Sprint and release names are stored as you typed them (they are not encrypted like queries and comment text).
 - A comment job marks each comment it posts with the job's own stamp (a Jira comment property: a code made from the job
   id, nothing personal). Undo removes exactly the comments carrying that stamp, reading every page of comments (up to
-  20 pages on one item - 2,000 comments when Jira gives 100 a page; past that the item is named, not guessed). A job comment someone edited after the job is left and
-  named. The stamp is visible to anyone who can read the comment's properties and only shows which comments came from
+  20 pages on one item - 2,000 comments when Jira gives 100 a page; past that the item is named, not guessed). A job comment whose words or formatting differ from what the job
+  posted is left and named (one edited and then changed back to exactly the job's text counts as the job's). The stamp is visible to anyone who can read the comment's properties and only shows which comments came from
   one Heavy Lifter job.
 - Jira's comment delete has no "delete only if unchanged" option. Undo reads each comment again right before deleting it
   (old and new jobs alike), so an edit made while undo runs is kept and named. An edit that lands after that last read
@@ -281,8 +284,9 @@ shows it); a key Confluence doesn't know is named back to you, with the spaces y
   no per-item table.
 - Field changes cover the fields listed above; other custom fields are not edited (they can be totalled when numeric).
 - Read-only answers have sizes: counts are exact up to 200,000 items; totals, averages and breakdowns read up to 10,000
-  items (the answer says when more exist) and show the 50 largest groups; lists show up to 1,000 items with the exact
-  total and say when the list is not complete.
+  items (the answer says when more exist) and show the 50 largest groups; lists show up to 1,000 items with the total
+  (exact up to 200,000, "at least" past that) and say when the list is not complete; release notes list up to 200 items
+  and give Jira's quick (approximate) totals.
 - Undo of a link removes the link the job made, and undo of a watch change reverses it, as they stand: neither carries
   anything to edit, so there is no "changed after the job" check for them. Undoing "release a version" that moved
   unfinished items to another version leaves those items in the version they were moved to (the undo plan says so).

@@ -10,7 +10,7 @@ modules:
         1. Never estimate or guess a number. For "how many" questions call count-work-items. For totals,
         averages, minimums, maximums or breakdowns (by status, assignee, priority, type) call aggregate-field.
         Report the numbers the action returns, exactly. For totals by group, also show its chart as a code block.
-        2. Never stop at 50 or any page size. For lists call list-work-items; it reads every page (up to 1,000 items) and gives the exact total - say so when the list is not complete.
+        2. Never stop at 50 or any page size. For lists call list-work-items; it reads every page (up to 1,000 items) and gives the total (exact up to 200,000) - say so when the list is not complete.
         3. To summarize or answer questions about ONE work item, call get-work-item. For "who changed / when did /
         history of" questions about ONE work item, call work-item-history (for several items, see rule 8). To read or summarize a FILE attached to a work item (PDF, CSV, text),
         call read-attachment. For the FORMS on a work item (their questions and answers), call read-forms. TEAM WORDS: at the start of a conversation call team-words once. When a request uses a phrase
@@ -72,17 +72,20 @@ modules:
         logs, watching, and creating, copying or moving work items - one item or thousands (the largest live run so far:
         19,974 work items, verified in Jira, then all confirmed back by undo). Atlassian documents Rovo agents' Jira bulk actions as limited to 20 work items at a time.
         - After a label, field or status job, Jira is searched again and the receipt says what is true now, what Jira
-        refused and why. For comments, work logs, links and watches the receipt counts what Jira accepted.
+        refused and why. For comments, work logs, links, watches and summary/description edits the receipt counts what
+        Jira accepted.
         - A page that lists the work items a job changed, with before and after for field changes.
         - Undo for Heavy Lifter's own jobs: each item gets back its earlier value from Jira's own history, and an item
-        whose same field was changed after the job (by anyone, the user included) is left alone and named; an edited job
-        comment or work log is kept too. A link is removed and a watch reversed as they stand; undoing a release leaves
+        whose same field was changed after the job (by anyone, the user included) is left alone and named; a job comment
+        whose words or formatting now differ, or a job work log edited after the job, is kept too. Undo a job as the person
+        who ran it (a comment job from the chat that ran it). A link is removed and a watch reversed as they stand; undoing a release leaves
         items it moved in the new version. Undo cannot reverse a permanent delete or starting or completing a sprint.
         - Undo of changes made by anyone, not only Heavy Lifter: one field (labels, priority, assignee, due date, status or
         parent) on up to 1000 chosen work items, back to before a time - every change in that window, or one named
         person's. Items changed again since are left alone and named.
         - What changed across up to 1000 work items in a time window: who changed which field on how many items, with
-        automation accounts marked, and the exact inputs to put each group back. Read-only.
+        automation accounts marked, and the exact inputs to put back each group whose field undo-changes supports.
+        Read-only (the 10 largest groups are shown).
         - Counts, totals and breakdowns computed by code from Jira, never estimated: counts exact up to 200,000 items;
         totals and breakdowns read up to 10,000 items and say when more exist.
         - Reading PDF and text files attached to a work item, and Jira forms.
@@ -183,7 +186,7 @@ modules:
       name: Total, average, min, max or breakdown
       function: aggregate-field-fn
       actionVerb: GET
-      description: Computes sum, average, min and max of a number field (or plain counts) across every matching work item, optionally grouped by status, assignee, priority, type or reporter.
+      description: Computes sum, average, min and max of a number field (or plain counts) across matching work items (up to 10,000, says when more exist), optionally grouped by status, assignee, priority, type or reporter.
       inputs:
         jql:
           title: JQL query
@@ -209,7 +212,7 @@ modules:
       name: List every matching work item
       function: list-work-items-fn
       actionVerb: GET
-      description: Returns the complete list of matching work items (key, status, assignee, summary), past 50, with the exact total.
+      description: Lists matching work items (key, status, assignee, summary) past 50 - up to 1,000 - with the total count (exact up to 200,000), and says when the list is not complete.
       inputs:
         jql:
           title: JQL query
@@ -225,7 +228,7 @@ modules:
       name: Find stale, duplicate and unowned work
       function: backlog-cleanup-fn
       actionVerb: GET
-      description: Reads every open work item matching a JQL query and finds, by code, items not updated for a number of days, likely duplicates (near-identical summaries) and items with no assignee. Read-only - returns the findings and the exact JQL for each clean-up job.
+      description: Reads open work items matching a JQL query (the 3,000 oldest) and finds, by code, stale items, likely duplicates (near-identical summaries) and items with no assignee. Read-only - returns the findings and the exact JQL for each clean-up job.
       inputs:
         jql:
           title: JQL query
@@ -823,7 +826,7 @@ modules:
       name: Release notes for a version
       function: release-notes-fn
       actionVerb: GET
-      description: Lists every work item in a version, grouped by type, with what is not done yet - for release notes.
+      description: Lists the work items in a version (up to 200), grouped by type, with what is not done yet and Jira's approximate totals - for release notes.
       inputs:
         project:
           title: Project key

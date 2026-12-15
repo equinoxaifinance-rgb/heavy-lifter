@@ -1085,7 +1085,10 @@ async function verifiedReceipt(plan, deadline = 0, confirmedKeys = []) {
           // UNCHECKED (the receipt says the check continues), never counted as "changed after the plan" unread.
           if (Date.now() > stopAt) { unread = true; break; }
           const held = await Promise.all(part.map((x) => holdsChangeNow(plan, x)));
-          cnt += held.filter((h) => h !== true).length; // unreadable (null) stays counted - never assumed done
+          // v31k45 (twenty-eighth Codex audit): an item that could not be read is neither done nor "changed after the plan"
+          // - the piece stays unchecked, like one not read in time, and the check continues.
+          if (held.some((h) => h === null)) { unread = true; break; }
+          cnt += held.filter((h) => h === false).length;
         }
         if (unread) { delete plan.leftBy[n]; delete plan.leftAt[n]; break; }
       }
@@ -3781,9 +3784,10 @@ export async function releaseNotes(payload) {
   for (const it of items) { const f = it.fields || {}; (groups[(f.issuetype || {}).name || 'Other'] ||= []).push(`- ${it.key} ${f.summary || ''}${(((f.status || {}).statusCategory || {}).key === 'done') ? '' : ` (not done: ${(f.status || {}).name || '?'})`}`); }
   return {
     version: v.name, released: !!v.released, releaseDate: v.releaseDate || null, ...(type ? { type } : {}), workItems: total, notDone, listed: items.length,
-    ...(total > items.length ? { note: `This version has ${total} work items (${notDone} not done); the first ${items.length}, by type, are listed. For full notes ask for one type at a time (for example only Bugs).` } : {}),
+    approxCounts: true, // v31k45 (twenty-eighth Codex audit): the totals come from Jira's quick count, which is approximate
+    ...(total > items.length ? { note: `This version has about ${total} work items (about ${notDone} not done, by Jira's quick count); the first ${items.length}, by type, are listed. For full notes ask for one type at a time (for example only Bugs).` } : {}),
     notes: Object.entries(groups).map(([t, ls]) => `### ${t} (${ls.length})\n${ls.join('\n')}`).join('\n\n') || 'No work items have this version.',
-    method: 'counted by Jira just now; items listed straight from Jira'
+    method: 'totals from Jira\'s quick (approximate) count just now; items listed straight from Jira (up to 200)'
   };
 }
 

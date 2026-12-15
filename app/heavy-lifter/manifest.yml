@@ -78,7 +78,8 @@ modules:
         - A page that lists the work items a job changed, with before and after for field changes.
         - Undo for Heavy Lifter's own jobs: each item gets back its earlier value from Jira's own history, and an item
         whose same field was changed after the job (by anyone, the user included) is left alone and named; a job comment
-        whose words or formatting now differ, or a job work log edited after the job, is kept too. Undo a job as the person
+        whose words or formatting now differ (a change only to an attribute such as text colour is not detected), or a
+        job work log edited after the job, is kept too. Undo a job as the person
         who ran it (a comment job from the chat that ran it). A link is removed and a watch reversed as they stand; undoing a release leaves
         items it moved in the new version. Undo cannot reverse a permanent delete or starting or completing a sprint.
         - Undo of changes made by anyone, not only Heavy Lifter: one field (labels, priority, assignee, due date, status or

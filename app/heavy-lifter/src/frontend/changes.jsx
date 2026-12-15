@@ -59,6 +59,8 @@ function App() {
   useEffect(() => { if (job) { setData(null); load(job, 0); } }, [job]);
 
   const fieldJob = data && data.field;
+  // v31k46: no per-item table for a job that has a note, no rows and no total (permanent delete, sprint or release job).
+  const noTable = !!(data && data.note && data.total === 0 && !(data.rows || []).length && !data.next);
   const head = fieldJob
     ? { cells: [{ key: 'item', content: 'Work item' }, { key: 'before', content: 'Before' }, { key: 'after', content: 'After' }, { key: 'at', content: 'When' }, { key: 'undo', content: 'Undone?' }, { key: 'now', content: 'Now (read from Jira)' }] }
     : { cells: [{ key: 'item', content: 'Work item' }, { key: 'what', content: 'What happened' }] };
@@ -101,10 +103,12 @@ function App() {
             <Text>{data.what}</Text>
             <Lozenge appearance={data.status === 'Finished' ? 'success' : data.status === 'Refused by Jira' ? 'removed' : 'inprogress'}>{data.status}</Lozenge>
           </Inline>
-          <Text>{`Ran ${when(data.ranFrom)}${data.ranTo && data.ranTo !== data.ranFrom ? ` to ${when(data.ranTo)}` : ''}. ${data.total} work item(s) in this job${data.field ? ` - field: ${data.field}` : ''}.`}</Text>
+          {/* A job with no per-item table (a permanent delete, a sprint or release job) explains itself in its note; it shows
+              no "0 work item(s)" line and no empty table, which would read as if the job touched nothing. */}
+          <Text>{`Ran ${when(data.ranFrom)}${data.ranTo && data.ranTo !== data.ranFrom ? ` to ${when(data.ranTo)}` : ''}.${noTable ? '' : ` ${data.total} work item(s) in this job${data.field ? ` - field: ${data.field}` : ''}.`}`}</Text>
           {data.note ? <SectionMessage appearance="information"><Text>{data.note}</Text></SectionMessage> : null}
           {data.hidden ? <SectionMessage appearance="information"><Text>{`${data.hidden} item(s) in this job are not shown: you cannot open them in Jira, or they no longer exist.`}</Text></SectionMessage> : null}
-          <DynamicTable caption={`Showing ${(data.rows || []).length} of ${data.total}`} head={head} rows={rows} rowsPerPage={50} emptyView="No work items to show." />
+          {noTable ? null : <DynamicTable caption={`Showing ${(data.rows || []).length} of ${data.total}`} head={head} rows={rows} rowsPerPage={50} emptyView="No work items to show." />}
           {data.next !== null && data.next !== undefined ? <Box><Button isDisabled={busy} onClick={() => load(job, data.next)}>{`Load the next ${data.pageSize || 50}`}</Button></Box> : null}
         </Stack>
       ) : null}

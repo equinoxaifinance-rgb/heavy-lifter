@@ -78,8 +78,8 @@ modules:
         - A page that lists the work items a job changed, with before and after for field changes.
         - Undo for Heavy Lifter's own jobs: each item gets back its earlier value from Jira's own history, and an item
         whose same field was changed after the job (by anyone, the user included) is left alone and named; a job comment
-        whose words or formatting now differ (a change only to an attribute such as text colour is not detected), or a
-        job work log edited after the job, is kept too. Undo a job as the person
+        that was edited in any way after the job (words, formatting, even only its text colour), or a job work log edited
+        after the job, is kept too; a work log typed by hand is never taken for the job's. Undo a job as the person
         who ran it (a comment job from the chat that ran it). A link is removed and a watch reversed as they stand; undoing a release leaves
         items it moved in the new version. Undo cannot reverse a permanent delete or starting or completing a sprint.
         - Undo of changes made by anyone, not only Heavy Lifter: one field (labels, priority, assignee, due date, status or
@@ -828,7 +828,7 @@ modules:
       name: Release notes for a version
       function: release-notes-fn
       actionVerb: GET
-      description: Lists the work items in a version (up to 200), grouped by type, with what is not done yet and Jira's approximate totals - for release notes.
+      description: Lists the work items in a version (up to 200), grouped by type, with what is not done yet and the totals (exact up to 2,000 items, Jira's approximate count above) - for release notes.
       inputs:
         project:
           title: Project key

@@ -1774,6 +1774,11 @@ const canonAdf = (doc) => {
 /** v31k24: the job's stamp on a comment (Jira returns comment properties with ?expand=properties). */
 const COMMENT_STAMP_KEY = 'heavy-lifter-job';
 const hasStamp = (c, stamp) => (c.properties || []).some((p) => p && p.key === COMMENT_STAMP_KEY && p.value && p.value.job === stamp);
+/** v31k46: has Jira recorded an edit to this comment since it was made? Jira moves a comment's "updated" time on every edit,
+ *  including a change ONLY to an attribute such as text colour, which the word/mark/structure comparison cannot see
+ *  (measured live 2026-12-15: a new comment read updated = created; a colour-only edit moved updated by 11 s). A comment
+ *  touched this way is its editor's now: undo keeps it and names it, never deletes it. */
+const touchedSince = (c) => !!c && c.updated != null && c.created != null && toMs(c.updated) !== toMs(c.created);
 
 /** One comment or one deletion, as the user. Returns 'ok' | 'refused:<why>' | 'retry:<status>' (Jira clearly did not do
  *  it - safe to try again) | 'unknown' (we cannot tell whether it happened - never blindly repeated). */
@@ -1783,7 +1788,9 @@ async function listOne(plan, id, me) {
   try {
     if (plan.kind === 'worklog') {
       const res = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/worklog`, { method: 'POST', headers: JSON_HEADERS,
-        body: JSON.stringify({ timeSpent: plan.timeSpent, started: plan.started, ...(plan.text ? { comment: adf(plan.text) } : {}) }) });
+        // v31k46: the job's stamp rides on the work log itself, like a job comment's (tested live 2026-12-15: POST with
+        // properties -> 201, and the list read with ?expand=properties returns it). Undo removes only entries carrying it.
+        body: JSON.stringify({ timeSpent: plan.timeSpent, started: plan.started, ...(plan.text ? { comment: adf(plan.text) } : {}), ...(plan.worklogStamp ? { properties: [{ key: COMMENT_STAMP_KEY, value: { job: plan.worklogStamp } }] } : {}) }) });
       if (res.ok) return 'ok';
       if (res.status === 429) return 'retry:429';
       if (res.status >= 500) return 'unknown'; // it MAY have been logged: check before logging again
@@ -1901,9 +1908,10 @@ const linkMatches = (plan, l) => (l.type || {}).name === plan.linkType && (plan.
 
 /** Did OUR work log already land on this item (same start time, by me)? Used when a post's answer was lost. */
 async function worklogAlreadyThere(plan, id, me) {
-  const r = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/worklog?startedAfter=${String(Date.parse(plan.started) - 60000)}`);
+  const r = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/worklog?startedAfter=${String(Date.parse(plan.started) - 60000)}&expand=properties`);
   if (!r.ok) return null;
-  const hit = ((await r.json()).worklogs || []).find((w) => (!me || (w.author || {}).accountId === me) && Date.parse(w.started) === Date.parse(plan.started));
+  // v31k46: a stamped job knows its own entry by the stamp; an older job keeps the account + exact start time rule.
+  const hit = ((await r.json()).worklogs || []).find((w) => (!me || (w.author || {}).accountId === me) && (plan.worklogStamp ? hasStamp(w, plan.worklogStamp) : Date.parse(w.started) === Date.parse(plan.started)));
   return hit ? { at: toMs(hit.created) || 0 } : false; // v31k23: when Jira made it (see commentAlreadyThere)
 }
 
@@ -2045,6 +2053,8 @@ async function listJob(payload, kind, context) {
   // v31k24: a comment job started from this version on stamps its comments (a hash of the job id - no personal data). A job
   // started before keeps the text-and-time rule for all its comments (mixing would leave its early comments unfound).
   if (kind === 'comment' && !plan.firstAppliedAt) plan.commentStamp = createHash('sha256').update('hl-comment:' + rand).digest('hex').slice(0, 24);
+  // v31k46: the same for a work-log job (a hand-written entry with the same start time is then never taken for the job's).
+  if (kind === 'worklog' && !plan.firstAppliedAt) plan.worklogStamp = createHash('sha256').update('hl-worklog:' + rand).digest('hex').slice(0, 24);
   plan.firstAppliedAt ||= Date.now(); // undo looks for this job's own comments inside its time window
   const changedBefore = plan.changedCount || 0, doneBefore = plan.done || 0; // v31k20 (sixth Codex audit S5); v31k21: comments count by "done"
   let confirmedOld = 0, seenAt = 0; // v31k23: seenAt = when Jira made the newest item confirmed in this call; v31k22 (eighth Codex audit #1): items found already done by an EARLIER call - nothing posted now
@@ -2749,6 +2759,8 @@ async function undoOneComment(src, id, me) {
     // v31k25: Jira keeps the stamp when a comment is edited (tested live 2026-12-14: PUT 200, property still there). A job
     // comment someone edited after the job is THEIR words now: left as it is and named, never deleted by the undo.
     const unedited = copies.filter((c) => canonAdf(c.body) === canonAdf(adf(src.text)));
+    // v31k46: a copy Jira shows as edited (updated moved, e.g. a colour-only change) is kept too.
+    for (let i = unedited.length - 1; i >= 0; i--) if (touchedSince(unedited[i])) unedited.splice(i, 1);
     // v31k29 (fifteenth Codex audit #1): every delete is counted as it happens (removed), and an item where deleting began
     // is marked (attempted) - a later pass that finds nothing left there names it "could not be confirmed" (v31k33), never
     // "not changed by the job" and never undone.
@@ -2772,6 +2784,7 @@ async function undoOneComment(src, id, me) {
       if (!gs.ok) return { result: okOrRefused(gs), removed, attempted: sent };
       const nowC = await gs.json();
       if (canonAdf(nowC.body) !== canonAdf(adf(src.text))) { editedSince++; continue; }
+      if (touchedSince(nowC)) { editedSince++; continue; } // v31k46: edited between the list read and now (any edit)
       if (Date.now() - t1 > 25000) return { result: 'retry:slow', removed, attempted: sent }; // v31k32 (#3): checked again right before the write
       let ds;
       sent = true;
@@ -2802,11 +2815,14 @@ async function undoOneComment(src, id, me) {
   // v31k27 (thirteenth Codex audit #3): a job comment from before v31k24 made bold / linked / re-lined after the job is an
   // edit too - left and named, never deleted (adf(text) reads back with the identical structure: measured live 2026-12-14).
   if (canonAdf(mine.body) !== canonAdf(adf(src.text))) return { skip: 'changed-later' };
+  if (touchedSince(mine)) return { skip: 'changed-later' }; // v31k46: any edit Jira recorded, colour-only included
   // v31k31 (seventeenth Codex audit #1): read it again right before the delete - an edit made after the list was read is kept.
   const g = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/comment/${mine.id}`);
   if (g.status === 404) return { skip: 'unsure' }; // v31k32/v31k33: 404 can mean "hidden from you" - never "undone"
   if (!g.ok) return { result: okOrRefused(g) };
-  if (canonAdf((await g.json()).body) !== canonAdf(adf(src.text))) return { skip: 'changed-later' };
+  const gj = await g.json();
+  if (canonAdf(gj.body) !== canonAdf(adf(src.text))) return { skip: 'changed-later' };
+  if (touchedSince(gj)) return { skip: 'changed-later' }; // v31k46
   if (Date.now() - t2 > 25000) return { result: 'retry:slow' }; // v31k33 (#4): checked right before the write
   let d;
   try { d = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/comment/${mine.id}`, { method: 'DELETE' }); }
@@ -2878,11 +2894,14 @@ function laterDetail(src, histories, me) {
   };
 }
 
-/** Undo one work log: delete OUR entry with this job's exact start time. */
+/** Undo one work log: delete OUR entry. v31k46: a job from this version on stamped each entry it logged (a hash of the job
+ *  id - no personal data), so undo removes only the entry carrying that stamp: a hand-written entry by the same person with
+ *  the same start time is never taken for the job's. A job started before keeps the account + exact start time rule. */
 async function undoOneWorklog(src, id, me) {
-  const r = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/worklog?startedAfter=${String(Date.parse(src.started) - 60000)}`);
+  const r = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/worklog?startedAfter=${String(Date.parse(src.started) - 60000)}&expand=properties`);
   if (!r.ok) return { result: `retry:${r.status}` };
-  const w = ((await r.json()).worklogs || []).find((x) => (!me || (x.author || {}).accountId === me) && Date.parse(x.started) === Date.parse(src.started));
+  const ours = (x) => (!me || (x.author || {}).accountId === me) && (src.worklogStamp ? hasStamp(x, src.worklogStamp) : Date.parse(x.started) === Date.parse(src.started));
+  const w = ((await r.json()).worklogs || []).find(ours);
   if (!w) return { skip: 'not-changed-by-job' };
   // v31k42 (live test 2026-12-15: a work log a teammate edited after the job - 30m changed to 45m - was deleted by undo).
   // Jira stamps "updated" on every edit (a job's own entry reads updated = created, measured live), so an edited entry is
@@ -3026,7 +3045,7 @@ async function undoJob(payload) {
     }
     src.undoPlanId = rand; await savePlan(fromId, src); // one undo per job
     // The source job's settings are copied WITHOUT any person (an assign job's person stays only in its own planId).
-    await savePlan(rand, { mode: 'undo', kind: 'undo', srcRand, srcChanged: src.changedCount || 0, srcChunks: src.chunks || 0, srcPos: src.pos || 0, sourceKind: src.kind || 'labels', source: { kind: src.kind, mode: src.mode, label: src.label, text: src.text, commentStamp: src.commentStamp, field: src.field, find: src.find, timeSpent: src.timeSpent, started: src.started, linkType: src.linkType, dir: src.dir, target: src.target, op: src.op,
+    await savePlan(rand, { mode: 'undo', kind: 'undo', srcRand, srcChanged: src.changedCount || 0, srcChunks: src.chunks || 0, srcPos: src.pos || 0, sourceKind: src.kind || 'labels', source: { kind: src.kind, mode: src.mode, label: src.label, text: src.text, commentStamp: src.commentStamp, worklogStamp: src.worklogStamp, field: src.field, find: src.find, timeSpent: src.timeSpent, started: src.started, linkType: src.linkType, dir: src.dir, target: src.target, op: src.op,
       value: src.kind === 'assignee' ? ((src.value || {}).fingerprint || (src.value || {}).accountId ? { set: true } : {}) : src.value,
       firstAppliedAt: src.firstAppliedAt, lastAppliedAt: Math.max(src.lastAppliedAt || 0, ...(src.tasks || []).filter((t) => t.idsRecorded && (t.status === 'DEAD' || !FINAL.includes(t.status))).map((t) => t.provisionalEnd || 0)) || src.lastAppliedAt }, // v31k19: a task Jira never answered about ends at its provisional time
       total: refs.length, pos: 0, done: 0, later: [], notOurs: 0, refused: [], retry: [], unconfirmed: [], refuseReasons: {}, chunks: 0, status: 'planned', createdAt: new Date().toISOString(), ...carry });
@@ -3065,6 +3084,14 @@ async function undoJob(payload) {
     if (orig && orig.commentStamp) { src = { ...src, commentStamp: orig.commentStamp }; plan.source = { ...plan.source, commentStamp: orig.commentStamp }; }
     else if (orig && !orig.broken) plan.source = { ...plan.source, stampChecked: true }; // started before v31k24: no stamp
     else identityUnknown = true;
+  }
+  // v31k46: the same for a work-log job - an undo planned before the job's first run has no stamp yet; read it from the job.
+  if (plan.sourceKind === 'worklog' && src && !src.worklogStamp && plan.srcRand && !(plan.source || {}).stampChecked) {
+    let orig;
+    try { orig = await loadPlan(plan.srcRand); } catch { orig = undefined; }
+    if (orig && orig.worklogStamp) { src = { ...src, worklogStamp: orig.worklogStamp }; plan.source = { ...plan.source, worklogStamp: orig.worklogStamp }; }
+    else if (orig && !orig.broken) plan.source = { ...plan.source, stampChecked: true }; // started before v31k46: no stamp
+    else { identityUnknown = true; } // the job could not be read: nothing is undone until it can be
   }
   // A call that died mid-batch left items "in flight"; unconfirmed items get another look. Both are re-checked from Jira's
   // history (already back -> counted, still to do -> done now), so nothing is lost and nothing is applied twice.
@@ -3769,7 +3796,10 @@ export async function releaseNotes(payload) {
   // Count first (Jira's fast counter): a big version is summarised, never read whole - a long read is killed by Forge with no
   // answer at all (measured live: 9144 items).
   let total, notDone;
-  try { total = await approxCount(base); notDone = await approxCount(`${base} AND statusCategory != Done`); }
+  // v31k46: exact up to 2,000 items (ids paged); above that Jira's quick count, labelled "about". An exact count of a very big
+  // version would spend Jira's hourly allowance for apps (a point per item returned - the 429 met live 2026-12-15).
+  let exactTotals = true;
+  try { const a = await progressCount(base), b = await progressCount(`${base} AND statusCategory != Done`); total = a.count; notDone = b.count; exactTotals = a.exact && b.exact; }
   catch (e) { return type ? `Jira does not know an issue type called "${type}".` : `I could not count the items in ${v.name}.`; }
   const NOTES_MAX = 200;
   const items = [];
@@ -3784,10 +3814,10 @@ export async function releaseNotes(payload) {
   for (const it of items) { const f = it.fields || {}; (groups[(f.issuetype || {}).name || 'Other'] ||= []).push(`- ${it.key} ${f.summary || ''}${(((f.status || {}).statusCategory || {}).key === 'done') ? '' : ` (not done: ${(f.status || {}).name || '?'})`}`); }
   return {
     version: v.name, released: !!v.released, releaseDate: v.releaseDate || null, ...(type ? { type } : {}), workItems: total, notDone, listed: items.length,
-    approxCounts: true, // v31k45 (twenty-eighth Codex audit): the totals come from Jira's quick count, which is approximate
-    ...(total > items.length ? { note: `This version has about ${total} work items (about ${notDone} not done, by Jira's quick count); the first ${items.length}, by type, are listed. For full notes ask for one type at a time (for example only Bugs).` } : {}),
+    ...(exactTotals ? {} : { approxCounts: true }), // v31k45/v31k46: said only when a total really came from Jira's quick count
+    ...(total > items.length ? { note: `This version has ${exactTotals ? '' : 'about '}${total} work items (${exactTotals ? '' : 'about '}${notDone} not done${exactTotals ? '' : ', by Jira\'s quick count'}); the first ${items.length}, by type, are listed. For full notes ask for one type at a time (for example only Bugs).` } : {}),
     notes: Object.entries(groups).map(([t, ls]) => `### ${t} (${ls.length})\n${ls.join('\n')}`).join('\n\n') || 'No work items have this version.',
-    method: 'totals from Jira\'s quick (approximate) count just now; items listed straight from Jira (up to 200)'
+    method: exactTotals ? 'totals counted exactly from Jira just now; items listed straight from Jira (up to 200)' : 'totals from Jira\'s quick (approximate) count just now (the version is over 2,000 items); items listed straight from Jira (up to 200)'
   };
 }
 
@@ -4663,6 +4693,11 @@ export async function jobChanges(payload) {
     ranFrom: p.firstAppliedAt || null, ranTo: p.lastAppliedAt || p.firstAppliedAt || null
   };
   if (kind === 'obj') return { ...head, what: OBJ_NAMES[p.op] || 'Sprint or release job', total: 0, rows: [], note: objNote(p.op) };
+  // v31k46: a PERMANENT delete leaves nothing in Jira to look up, so the page says what happened instead of "nothing to
+  // show": that its items cannot be shown or brought back (Jira keeps no copy). No counts or item names: nobody can open the
+  // items any more, and a viewer who can open none of a job's items learns nothing about them (TR8). The person who ran it
+  // got the count in the chat receipt.
+  if (kind === 'delete') return { ...head, what: JOB_NAMES.delete, total: 0, rows: [], note: 'This was a permanent delete. Jira keeps no copy of a permanently deleted work item, so its items cannot be listed here or brought back; the count is in the chat answer that ran it. (Heavy Lifter\'s normal "delete" archives instead, and undo brings archived items back.)' };
 
   // The items: the same list undo uses.
   const refsAll = kind === 'comment' || ['archive', 'restore', 'delete', 'undo'].includes(kind)

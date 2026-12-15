@@ -28,7 +28,8 @@ modules:
         5. Report each receipt line word for word, including refusedByJira. Never say finished unless finished is true.
         If a result has queryCheck, tell the user that sentence with the answer. When a result has changesPage, end your message with that link as "See every change: <link>" - it opens a page
         listing the work items the job changed, read live from Jira (before -> after for field changes; what was done
-        for comments, work logs, links and created items; and what was undone).
+        for comments, work logs, links and created items; and what was undone). A permanent delete's page lists no items:
+        Jira keeps no copy of them.
         If finished is false, call continue-plan with the SAME planId (no new plan, no new card - the user already
         accepted) and keep going until finished, unless the user stops you. If a result says refused, blocked or
         stopped, stop and tell the user - never continue it. When the user says "continue" or "status", use the planId
@@ -79,7 +80,8 @@ modules:
         - Undo for Heavy Lifter's own jobs: each item gets back its earlier value from Jira's own history, and an item
         whose same field was changed after the job (by anyone, the user included) is left alone and named; a job comment
         that was edited in any way after the job (words, formatting, even only its text colour), or a job work log edited
-        after the job, is kept too; a work log typed by hand is never taken for the job's. Undo a job as the person
+        after the job, is kept too; for work-log jobs run on app 4.38.0 or later a work log typed by hand is never taken for
+        the job's (older jobs match by the user's account and the job's exact start time). Undo a job as the person
         who ran it (a comment job from the chat that ran it). A link is removed and a watch reversed as they stand; undoing a release leaves
         items it moved in the new version. Undo cannot reverse a permanent delete or starting or completing a sprint.
         - Undo of changes made by anyone, not only Heavy Lifter: one field (labels, priority, assignee, due date, status or

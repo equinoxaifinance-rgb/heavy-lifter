@@ -525,22 +525,54 @@ async function savePlan(id, plan) {
 // caller that saw the same expired lock meets on the same new key, and FAIL_IF_EXISTS lets exactly one of them in. A call
 // only ever deletes the one lock key it took itself.
 const heldLocks = new Map(); // storage key of the plan -> the lock key this call holds
-async function takeLock(planId, plan) {
+// v31k17 (third review, "two holders"): the step-over keys are a fixed, numbered chain - lock:<id>, lock:<id>:1 ... :5 -
+// so every caller knows every key another caller could hold. The old step-over key was named after the crashed lock's
+// expiry: a caller that read the crashed lock, then paused, could step over to that key while storage dropped the crashed
+// lock and a second caller took the FIRST key fresh - two holders, neither able to see the other's key.
+// v31k18 (third Codex audit #9): 6 slots meant six crashed calls in a row locked a job out until Forge physically deleted the
+// expired keys (documented: up to 48 hours). 24 slots, read all at once, cost one storage round trip.
+const LOCK_SLOTS = 24;
+const LOCK_READ_FAILED = Symbol('lock-read-failed');
+// v31k18: the mark that closes a job for good once its undo has started (see undoJob and undoneBlock).
+const undoneKey = (rand) => `undone:${rand}`;
+const lockSlot = (rand, i) => (i === 0 ? `lock:${rand}` : `lock:${rand}:${i}`);
+const lockExpiry = (held) => (typeof held === 'number' ? held : Number(String(held).split('|')[0]));
+const lockOwner = (held) => String(held).split('|')[1];
+// opts.forward === false: a status check or undo planning - those may take the lock of a job that has been undone.
+async function takeLock(planId, plan, opts = {}) {
   const rand = planKey(planId);
-  let key = `lock:${rand}`;
+  let slot = 0;
+  let key = lockSlot(rand, 0);
   let won = false;
   const owner = randomBytes(8).toString('hex'); // this call's mark on the lock (review round 2, #6)
-  for (let hop = 0; hop < 6 && !won; hop++) {
+  for (let tries = 0; tries < 2 * LOCK_SLOTS && slot < LOCK_SLOTS && !won; tries++) {
+    key = lockSlot(rand, slot);
     try { await kvs.set(key, `${Date.now() + LEASE_MS}|${owner}`, { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: Math.ceil(LEASE_MS / 1000), unit: 'SECONDS' } }); won = true; break; }
     catch (e) { /* the key exists (someone holds the lock) - or storage failed */ }
     const held = await kvs.get(key).catch(() => undefined);
     if (held === undefined || held === null) continue;                              // it just expired away: try the same key again
-    const exp = typeof held === 'number' ? held : Number(String(held).split('|')[0]);
-    if (Number.isFinite(exp) && exp < Date.now()) { key = `lock:${rand}:${exp}`; continue; } // left by a crash: step over it
+    const exp = lockExpiry(held);
+    if (Number.isFinite(exp) && exp < Date.now()) { slot++; continue; }              // left by a crash: step over it to the next slot
     return false;                                                                     // held by a live call
   }
   if (!won) return false;
+  // We wrote our slot. Now read EVERY other slot: if another call holds a live one, we both may have got in - step back.
+  // Each caller writes before it reads, so of any two winners at least one sees the other (both stepping back is safe:
+  // each is told "busy" and asks again).
+  // v31k18 (third Codex audit #5): a slot we could NOT read counts as held by someone - we step back rather than guess.
+  const others = await Promise.all(Array.from({ length: LOCK_SLOTS }, (_, i) => (i === slot ? Promise.resolve(undefined) : kvs.get(lockSlot(rand, i)).catch(() => LOCK_READ_FAILED))));
+  for (const other of others) {
+    if (other === undefined || other === null) continue;
+    const live = other === LOCK_READ_FAILED || (Number.isFinite(lockExpiry(other)) && lockExpiry(other) >= Date.now() && lockOwner(other) !== owner);
+    if (live) { await kvs.delete(key).catch(() => {}); return false; }
+  }
   heldLocks.set(rand, { key, owner });
+  // v31k18 (third Codex audit #3): a job whose undo has started never runs forward. Checked again HERE, under the job's own
+  // lock: an undo that started after this run's first check (undoneBlock) is still seen. A mark we cannot read = step back.
+  if (opts.forward !== false && plan && plan.mode !== 'undo' && plan.kind !== 'undo') {
+    const closed = await kvs.get(undoneKey(rand)).catch(() => 'read-failed');
+    if (closed) { await dropLock(planId); return false; }
+  }
   // We hold the lock. If another call ran a chunk between our read of the plan and now, our copy is out of date: let go.
   const fresh = await kvs.get(`plan:${rand}`).catch(() => undefined);
   if (!fresh || (fresh.chunks || 0) !== (plan.chunks || 0) || (fresh.leaseUntil || 0) > Date.now()) { await dropLock(planId); return false; }
@@ -816,13 +848,37 @@ async function findLockedGroups(draft) {
   return { locked, unchecked: checked.filter((c) => c && c.unchecked).length + Math.max(0, combos.length - MAX_COMBOS) + skipped, groups: combos.length, ms: Date.now() - started };
 }
 
+/** v31k18b (fourth Codex audit #1): Jira's bulk queue gives times as epoch MILLISECONDS (its documented example:
+ *  1709189450354); Date.parse of a number is NaN. A number is taken as is, a date string is parsed; anything else -> 0. */
+const jiraTime = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : (typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : (Date.parse(v || '') || 0)));
+
 /** Refresh every unfinished Jira bulk task of this plan (as the user). Returns how many are still running. */
 async function pollTasks(plan) {
   let running = 0;
   for (const t of plan.tasks || []) {
     if (FINAL.includes(t.status)) continue;
     const res = await api.asUser().requestJira(route`/rest/api/3/bulk/queue/${t.taskId}`);
-    if (!res.ok) { t.status = `UNKNOWN(${res.status})`; continue; }
+    // v31k15 (Codex review 2026-12-14): a check that FAILED (a 429, a 5xx) says nothing about the task - it may have finished
+    // and changed 1,000 items we have not recorded yet. So it counts as still running: undo waits for it instead of freezing
+    // an item list without that task's items. After a day of failed checks it is given up on (Jira's task records expire).
+    if (!res.ok) {
+      t.status = `UNKNOWN(${res.status})`; t.unknownSince ||= Date.now();
+      // v31k21 (seventh Codex audit #5): Jira keeps a task 14 days from when it was SENT, not from our first failed check.
+      const silent = Date.now() - (Date.parse(t.submittedAt || '') || t.unknownSince);
+      // v31k20 (sixth Codex audit S2-S4, S7): a task Jira cannot report on STILL COUNTS AS RUNNING - undo waits, it holds its
+      // bulk slot, status says Jira is still working - for as long as Jira keeps a task's progress (14 days). The v31k18-19
+      // "stop waiting after a day" state kept opening holes (an undo planned on a guess, then Jira answering RUNNING again).
+      if (silent < 14 * 24 * 3600 * 1000) { running++; continue; }
+      // After 14 days Jira no longer has the task. Every item it was given is recorded as changed (undo reads each one's own
+      // history and puts back only what this job really changed), with an end one hour after it was sent (a bulk task
+      // finishes within minutes - never "now", which would take in the user's own later edits).
+      if (plan.kind !== 'delete') for (const id of (t.ids || [])) (plan.newlyChanged ||= []).push(String(id));
+      t.idsRecorded = true; t.noList = true;
+      t.provisionalEnd = Math.min(Date.now(), (Date.parse(t.submittedAt || '') || Date.now()) + 60 * 60 * 1000);
+      t.status = 'DEAD'; t.gaveUp = true; delete t.ids;
+      continue;
+    }
+    delete t.unknownSince; // v31k18b: the clock counts failed checks IN A ROW - a good answer resets it
     const q = await res.json();
     t.status = q.status; t.progressPercent = q.progressPercent;
     if (FINAL.includes(q.status)) {
@@ -830,11 +886,37 @@ async function pollTasks(plan) {
       const failedIds = Object.keys(q.failedAccessibleIssues || {});
       t.processed = (q.processedAccessibleIssues || []).length; t.failed = failedIds.length;
       // Remember which items this job really changed (ids only) - "undo" reverses exactly these, nothing else.
-      if (plan.kind !== 'delete') for (const id of q.processedAccessibleIssues || []) (plan.newlyChanged ||= []).push(String(id));
+      // v31k16 (live 2026-12-14, Jira task 158136): a task can end FAILED part-way (73%) with NO item lists at all - its
+      // answer held only status and progress, yet it had changed ~736 items, which undo then never saw. When Jira gives no
+      // list, every item the task was given is recorded: undo reads each one's own history and puts back only what this
+      // job really changed (an item it never reached shows no change by the job and is left alone).
+      const listed = Array.isArray(q.processedAccessibleIssues);
+      if (plan.kind !== 'delete') for (const id of (listed ? q.processedAccessibleIssues : (t.ids || []))) (plan.newlyChanged ||= []).push(String(id));
+      if (!listed) t.noList = true;
+      // v31k18 (third Codex audit #8): the job's time window ends when its LAST task finished (Jira's own time), so undo's
+      // history match covers a task that ran long after the call that sent it.
+      // v31k21 (seventh Codex audit #2): only a task that changed something (or whose list Jira did not give) moves the end.
+      if (!listed || q.processedAccessibleIssues.length > 0) plan.lastAppliedAt = Math.max(plan.lastAppliedAt || 0, jiraTime(q.updated) || Date.now());
       t.invalidOrInaccessible = q.invalidOrInaccessibleIssueCount || 0;
       if (failedIds.length) {
         // Frozen-list jobs (delete) keep refusals in plan.refused; search-driven jobs in plan.skipKeys.
-        for (const id of failedIds) addRefusal(plan, plan.kind === 'delete' ? 'refused' : 'skipKeys', id, 'refused:not-allowed');
+        for (const id of failedIds) {
+          // v31k14 (live clean run 2026-12-14, Jira task 158135): a FAILED bulk task reported 362 editable items with only
+          // Jira's generic internal error ("Error while performing bulk operation on issues. Please refer to Jira logs
+          // for more details."). That is NOT a refusal - those items were editable and the earlier 19,974 run had none.
+          // They are simply not done: the job's own search still finds them. Such an item is never handed to Jira's bulk
+          // engine again (submitBulk skips plan.bulkErr); the item-by-item editor does it instead, and ITS answer from
+          // Jira is final - a real refusal there is reported as one, anything editable simply gets done.
+          const msgs = [].concat((q.failedAccessibleIssues || {})[id] || []).map(String);
+          const generic = msgs.length > 0 && msgs.every((m) => /error while performing bulk operation/i.test(m));
+          if (generic && plan.kind !== 'delete') {
+            plan.bulkErr ||= {};
+            if (Object.keys(plan.bulkErr).length >= 5000 && !(String(id) in plan.bulkErr)) continue; // keeps the stored plan small: such an item may go to bulk again
+            plan.bulkErr[String(id)] = (plan.bulkErr[String(id)] || 0) + 1;
+            continue;
+          }
+          addRefusal(plan, plan.kind === 'delete' ? 'refused' : 'skipKeys', id, 'refused:not-allowed');
+        }
       }
       delete t.ids; // no longer in flight; keep the stored plan small
     } else running++;
@@ -854,7 +936,8 @@ function inFlightIds(plan) {
 async function submitBulk(plan, slots = BULK_MAX_TASKS, inFlight = new Set()) {
   const want = Math.min(5000, slots * BULK_TASK_SIZE + inFlight.size); // Jira returns up to 5000 ids per page
   const ids = keepFrozen(plan, (await searchPage(needsJql(plan, plan.skipKeys || []), ['id'], want)).issues || [])
-    .map((i) => String(i.id)).filter((id) => !inFlight.has(id)).slice(0, slots * BULK_TASK_SIZE);
+    .map((i) => String(i.id)).filter((id) => !inFlight.has(id) && !(plan.bulkErr && id in plan.bulkErr)) // v31k14b: bulk-errored items go item-by-item
+    .slice(0, slots * BULK_TASK_SIZE);
   let submitted = 0, items = 0, fallback = null;
   for (let i = 0; i < ids.length && submitted < slots; i += BULK_TASK_SIZE) {
     const batch = ids.slice(i, i + BULK_TASK_SIZE);
@@ -986,9 +1069,18 @@ async function verifiedReceipt(plan, deadline = 0, confirmedKeys = []) {
       let cnt = 0;
       if (ids.length) {
         const inSet = `issue in (${ids.join(',')})`;
-        const stillLack = (await exactCount(`${inSet} AND ${needsClause(plan)}`)).count;
-        const stillMatch = (await exactCount(`${inSet} AND (${plan.jql}) AND ${needsClause(plan)}`)).count;
-        cnt = Math.max(0, stillLack - stillMatch);
+        // v31k41 (live test 2026-12-15: a status move Jira had made was reported as "3 changed after the plan" because
+        // Jira's search caught up between two counts): take the ids the search says lack the change and no longer match,
+        // then read each one directly - only an item that truly lacks the change counts as changed after the plan.
+        const lack = (await collectIds(`${inSet} AND ${needsClause(plan)}`, SHARD)).ids;
+        const match = new Set((await collectIds(`${inSet} AND (${plan.jql}) AND ${needsClause(plan)}`, SHARD)).ids);
+        const cand = lack.filter((x) => !match.has(String(x)));
+        for (let c = 0; c < cand.length; c += 10) {
+          const part = cand.slice(c, c + 10);
+          if (Date.now() > stopAt) { cnt += part.length; continue; } // no time left to read them: counted as before
+          const held = await Promise.all(part.map((x) => holdsChangeNow(plan, x)));
+          cnt += held.filter((h) => h !== true).length; // unreadable (null) stays counted - never assumed done
+        }
       }
       plan.leftBy[n] = cnt;
       plan.leftAt[n] = Date.now(); // v28: when this piece was counted
@@ -1035,6 +1127,9 @@ const TOO_MANY_REFUSED = ` Jira refused more than ${500} items, so I stopped ins
 /** Why Jira said no, in plain words for the receipt. */
 const REFUSE_WORDS = {
   'not-allowed': 'you are not allowed to change them or Jira locks that field on them - someone with edit rights on that project (or a Jira admin) can',
+  // v31k40 (live test 2026-12-15: a refused comment delete was explained as a locked field)
+  'no-delete-right': 'you are not allowed to delete them there - someone with the right to delete them on that project (or a Jira admin) can',
+  'jira-error': 'Jira failed on them 3 times with its own internal error ("Error while performing bulk operation on issues") - nothing about them is locked; run the job again later and they are tried again',
   'halfway': 'Jira let them take the first step of the only route there and then refused the next step and the step back, so they sit in an in-between status',
   'no-path': 'their workflow has no step from where they are to that status',
   'needs-fields': 'their workflow asks for extra fields on that step',
@@ -1244,7 +1339,7 @@ async function runChunk(plan, startedAt, inFlight = new Set(), fromOtherEnd = fa
       const batch = page.slice(i, i + PARALLEL);
       const results = await Promise.all(batch.map((issue) => editOne(plan, issue.key)));
       results.forEach((r, j) => {
-        if (r === 'ok') { editedThisCall++; progress++; doneHere.push(batch[j].key); plan.confirmedEdits = (plan.confirmedEdits || 0) + 1; (plan.newlyChanged ||= []).push(batch[j].key); }
+        if (r === 'ok') { editedThisCall++; progress++; doneHere.push(batch[j].key); plan.confirmedEdits = (plan.confirmedEdits || 0) + 1; (plan.newlyChanged ||= []).push(String(batch[j].id || batch[j].key)); } // v31k18 (#10): ids, like Jira's bulk lists, so one item is never counted twice
         else if (r.startsWith('refused')) { addRefusal(plan, 'skipKeys', batch[j].key, r); progress++; }
         else plan.errors = [...(plan.errors || []), { key: batch[j].key, result: r }].slice(-50);
       });
@@ -1342,12 +1437,15 @@ async function bulkLabel(payload, mode, context, buildDraft = labelDraft) {
   try {
     // 1. What is Jira already doing for this plan?
     running = await pollTasks(plan);
+    // v31k19 (fifth Codex audit #6): a task Jira has not answered about for a day no longer makes undo wait, but it still
+    // holds one of Jira's four bulk slots until it is resolved.
+    const occupied = (plan.tasks || []).filter((t) => !FINAL.includes(t.status)).length;
     let inFlight = inFlightIds(plan);
     // 2. Hand Jira more, if it has free slots and enough is left that is not already in its hands.
     // v31k7: only "is there enough left beyond what Jira already holds?" matters here - count no further than that.
     const remaining = await countUpTo(needsJql(plan, plan.skipKeys || []), inFlight.size + BULK_MIN + 1);
-    if (!plan.bulkUnavailable && canBulk(plan) && running < BULK_MAX_TASKS && remaining - inFlight.size > BULK_MIN) {
-      bulk = await submitBulk(plan, BULK_MAX_TASKS - running, inFlight);
+    if (!plan.bulkUnavailable && canBulk(plan) && occupied < BULK_MAX_TASKS && remaining - inFlight.size > BULK_MIN) {
+      bulk = await submitBulk(plan, BULK_MAX_TASKS - occupied, inFlight);
       running += bulk.submitted;
       inFlight = inFlightIds(plan);
     }
@@ -1357,7 +1455,7 @@ async function bulkLabel(payload, mode, context, buildDraft = labelDraft) {
     engine = running > 0 ? (edited > 0 ? 'jira-bulk+chunks' : 'jira-bulk') : 'chunks';
   } finally {
     // FIRST save what this call changed (undo depends on it) - nothing below may lose it (2026-12-11 review).
-    plan.lastAppliedAt = Date.now();
+    if (edited > 0 || !plan.lastAppliedAt) plan.lastAppliedAt = Date.now(); // v31k19 (fifth Codex audit #4): after the first call, only a call that changed items moves the job's end
     await flushChanged(planKey(planId), plan);
     await savePlan(planId, plan);
     // Only wait for a lagging search index if we can still answer well inside Rovo's ~20-second retry.
@@ -1397,7 +1495,7 @@ async function jobStatusBase(payload) {
   if (!plan) return `I have no plan with id "${planId}".`;
   if (plan.broken) return plan.broken;
   if (plan.sealedNoKey) return { planId: planKey(planId), status: plan.status, note: 'Use the exact planId from the plan to see the details.' };
-  if (!(await takeLock(planId, plan))) return { planId, status: plan.status, busy: true, note: 'A part of this job is running right now - ask again in a moment.', lastReceipt: (plan.lastReceipt || {}).receipt || plan.receipt || null };
+  if (!(await takeLock(planId, plan, { forward: false }))) return { planId, status: plan.status, busy: true, note: 'A part of this job is running right now - ask again in a moment.', lastReceipt: (plan.lastReceipt || {}).receipt || plan.receipt || null };
   // Re-read AFTER taking the lock (review round 2, #5): what was read before the lock may already be out of date.
   try { const fresh = await loadPlan(planId); return await jobStatusLocked(planId, fresh && !fresh.broken ? fresh : plan); } finally { await dropLock(planId); }
 }
@@ -1416,7 +1514,7 @@ async function jobStatusLocked(planId, plan) {
   const r = await verifiedReceipt(plan);
   // A job marked done can come undone (someone changed items afterwards): the live count decides, so "continue" works again.
   if (running === 0 && (plan.status === 'jira-working' || plan.status === 'done')) plan.status = r.finished ? 'done' : 'partial';
-  if ((plan.newlyChanged || []).length) plan.lastAppliedAt = Date.now(); // Jira's bulk tasks finished their edits by now
+  // v31k18b (fourth Codex audit #1): no longer moved to "now" here - pollTasks sets the job's end from Jira's own finish time.
   await flushChanged(planKey(planId), plan);
   await savePlan(planId, plan);
   return {
@@ -1425,6 +1523,7 @@ async function jobStatusLocked(planId, plan) {
     ...(plan.lockCheck && plan.status === 'planned' ? { lockCheck: 'Jira\'s edit locks were not all checked when this was planned: any locked item will be refused and named, never forced.' } : {}),
     jiraBulkTasks: (plan.tasks || []).map((t) => ({ taskId: t.taskId, items: t.size, status: t.status, progressPercent: t.progressPercent, failed: t.failed })),
     next: running > 0 ? `Jira is still working (${running} task(s) running).`
+      : (plan.tasks || []).some((t) => !FINAL.includes(t.status)) ? `Jira has not answered about ${(plan.tasks || []).filter((t) => !FINAL.includes(t.status)).length} task(s) for over a day; I keep checking them (their items count as changed, so undo covers them).${r.finished ? '' : ` ${r.stillNeeding} still need it.`}` // v31k19 (fifth Codex audit #6)
       : r.finished ? 'Finished.' : `Jira's tasks are done and ${r.stillNeeding} still need it. Say "continue" to hand Jira the next part.`
   };
 }
@@ -1588,11 +1687,83 @@ const adfText = (doc) => {
 /** Did OUR comment already land on this item? Used when a post's answer was lost (network error, crash): we look
  *  instead of posting again, so a comment is never doubled (2026-12-10 attack: 22 items commented twice). */
 async function commentAlreadyThere(plan, id, me) {
-  const r = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/comment?orderBy=-created&maxResults=50`);
-  if (!r.ok) return null; // could not check
+  if (plan.commentStamp) {
+    // v31k24 (tenth Codex audit #2): a job's comments carry the job's stamp (a Jira comment property, set when posted), so
+    // "is it ours?" is answered by the stamp - never by text and time, which a hand-written twin can match.
+    // v31k25 (eleventh Codex audit #1): EVERY page is read; only a full read that finds no stamp means "not there".
+    const f = await findStampedComment(id, plan.commentStamp, me);
+    if (f.hit) return { at: toMs(f.hit.created) || 0 };
+    if (!f.none) return null;
+    // v31k27 (thirteenth Codex audit #1): "not there" (= post it again) needs a SECOND full read that agrees - a comment
+    // whose answer was lost can come into view while the first read was paging past it.
+    const g = await findStampedComment(id, plan.commentStamp, me);
+    if (g.hit) return { at: toMs(g.hit.created) || 0 };
+    return g.none ? false : null;
+  }
+  // v31k26 (twelfth Codex audit #3): every comment on the item is read, steadily - else "could not check".
+  const sc = await scanComments(id, false);
+  if (!sc.all) return null;
   const want = String(plan.text).trim();
-  return ((await r.json()).comments || []).some((c) => (!me || (c.author || {}).accountId === me) && adfText(c.body) === want);
+  // A job started before v31k24 (no stamp). v31k23: say WHEN Jira made it, so the job's time window reaches our real comment.
+  // v31k25 (eleventh Codex audit #3): with several same-text comments by me since the job began, take the NEWEST - the window
+  // then surely covers the job's own comment, and undo leaves an item with two same-text comments inside the window alone
+  // (named), never guessing which one to delete.
+  const hits = sc.all.filter((c) => (!me || (c.author || {}).accountId === me) && adfText(c.body) === want);
+  if (!hits.length) return false;
+  const inJob = hits.filter((c) => toMs(c.created) >= (plan.firstAppliedAt || 0) - 5000);
+  const pick = (inJob.length ? inJob : hits)[0]; // newest first
+  const at = toMs(pick.created);
+  return at > 0 ? { at } : null; // v31k24 (tenth Codex audit note): no readable time = could not check, never "confirmed"
 }
+/** v31k25 (eleventh Codex audit #1): find the job's stamped comment on an item, reading EVERY page (newest first).
+ *  Returns { hit } | { none: true } (all pages read, not there) | { status } (could not read it all - never "not there"). */
+async function findStampedComment(id, stamp, me) {
+  const f = await scanComments(id, true, (c) => (!me || (c.author || {}).accountId === me) && hasStamp(c, stamp));
+  if (f.hit) return { hit: f.hit };
+  return f.all ? { none: true } : { status: f.status };
+}
+/** v31k26 (twelfth Codex audit #1/#3): read an item's comments, EVERY page, newest first. With `want`, stop at the first
+ *  comment it accepts ({ hit }). Otherwise the read must be complete AND steady before it counts as { all } (the whole list):
+ *  every page reports the same total (Jira's paging docs: totals can change between pages), no comment is seen twice, and
+ *  the pages add up to that total. Anything else is { status } - could not tell, never taken as "not there". */
+async function scanComments(id, props, want) {
+  const all = [], seen = new Set(), t0 = Date.now();
+  let total0 = null;
+  for (let page = 0; page < 20; page++) {
+    if (page > 0 && Date.now() - t0 > 20000) return { status: 'slow' }; // v31k28 (fourteenth Codex audit note): stay inside Forge's time limit
+    const r = props
+      ? await api.asUser().requestJira(route`/rest/api/3/issue/${id}/comment?orderBy=-created&startAt=${String(all.length)}&maxResults=100&expand=properties`)
+      : await api.asUser().requestJira(route`/rest/api/3/issue/${id}/comment?orderBy=-created&startAt=${String(all.length)}&maxResults=100`);
+    if (!r.ok) return { status: r.status };
+    const b = await r.json();
+    const list = b.comments || [], total = Number(b.total);
+    const hit = want ? list.find(want) : undefined;
+    if (hit) return { hit };
+    if (b.total === undefined || !Number.isFinite(total) || (total0 !== null && total !== total0)) return { status: 'unsteady' };
+    total0 = total;
+    for (const c of list) { if (seen.has(String(c.id))) return { status: 'unsteady' }; seen.add(String(c.id)); all.push(c); }
+    if (all.length === total0) return { all };
+    if (all.length > total0 || !list.length) return { status: 'unsteady' };
+  }
+  return { status: 'too-many' }; // more than 2,000 comments on one item: not read to the end
+}
+/** v31k26 (twelfth Codex audit #4): a comment's words AND its formatting (marks, link targets, line breaks), so an edit that
+ *  only adds bold or a link still reads as an edit. Measured live 2026-12-14: a comment posted with adf(text) reads back with
+ *  the identical structure; a bold edit reads back with its "strong" mark. */
+const canonAdf = (doc) => {
+  const out = [];
+  const walk = (n) => {
+    if (!n) return;
+    const o = { t: n.type };
+    if (n.type === 'text') { o.x = n.text; const m = (n.marks || []).map((k) => k.type + (k.attrs && k.attrs.href ? ':' + k.attrs.href : '')).sort(); if (m.length) o.m = m; }
+    out.push(o); (n.content || []).forEach(walk);
+  };
+  walk(doc);
+  return JSON.stringify(out);
+};
+/** v31k24: the job's stamp on a comment (Jira returns comment properties with ?expand=properties). */
+const COMMENT_STAMP_KEY = 'heavy-lifter-job';
+const hasStamp = (c, stamp) => (c.properties || []).some((p) => p && p.key === COMMENT_STAMP_KEY && p.value && p.value.job === stamp);
 
 /** One comment or one deletion, as the user. Returns 'ok' | 'refused:<why>' | 'retry:<status>' (Jira clearly did not do
  *  it - safe to try again) | 'unknown' (we cannot tell whether it happened - never blindly repeated). */
@@ -1664,7 +1835,9 @@ async function listOne(plan, id, me) {
       return okOrRefused(res);
     }
     if (plan.kind === 'comment') {
-      const res = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/comment`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ body: adf(plan.text) }) });
+      // v31k24: the job's stamp rides on the comment itself (tested live 2026-12-14: POST with properties -> 201, and the
+      // comment list with ?expand=properties returns it). Undo and "did it land?" find the job's comments by it.
+      const res = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/comment`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ body: adf(plan.text), ...(plan.commentStamp ? { properties: [{ key: COMMENT_STAMP_KEY, value: { job: plan.commentStamp } }] } : {}) }) });
       if (res.ok) return 'ok';
       if (res.status === 429) return 'retry:429';            // Jira said "too many requests": it did nothing
       if (res.status >= 500) return 'unknown';               // a server error MAY have saved the comment: check, don't repeat
@@ -1720,7 +1893,8 @@ const linkMatches = (plan, l) => (l.type || {}).name === plan.linkType && (plan.
 async function worklogAlreadyThere(plan, id, me) {
   const r = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/worklog?startedAfter=${String(Date.parse(plan.started) - 60000)}`);
   if (!r.ok) return null;
-  return ((await r.json()).worklogs || []).some((w) => (!me || (w.author || {}).accountId === me) && Date.parse(w.started) === Date.parse(plan.started));
+  const hit = ((await r.json()).worklogs || []).find((w) => (!me || (w.author || {}).accountId === me) && Date.parse(w.started) === Date.parse(plan.started));
+  return hit ? { at: toMs(hit.created) || 0 } : false; // v31k23: when Jira made it (see commentAlreadyThere)
 }
 
 /** How many of the given ids still exist (as the user). Used to VERIFY deletes - never trust the task's own count:
@@ -1756,7 +1930,7 @@ async function listReceipt(plan, rand, running = 0) {
   const noun = { comment: 'comments', worklog: 'work logs', link: 'links', watch: plan.op === 'remove' ? 'unwatches' : 'watches', text: `${plan.field} edits` }[plan.kind] || 'changes';
   line = `Jira confirmed ${plan.done || 0} of ${plan.total} ${noun} (each one by Jira's own reply, or found on the item when a reply was lost)${plan.already ? ` - ${plan.already} ${plan.already === 1 ? 'was' : 'were'} already that way, so I left ${plan.already === 1 ? 'it as it was' : 'them as they were'}` : ''}.`;
   if (retry) line += ` ${retry} hit a temporary Jira error (busy, or no answer) and will be tried again on "continue".`;
-  if (unknown) line += ` ${unknown} could not be confirmed yet; on "continue" I check each item first and never post twice.`;
+  if (unknown) line += ` ${unknown} could not be confirmed yet; on "continue" I read each item twice before posting again (if Jira shows a saved comment only later still, it can end up posted twice - undo removes both).`;
   if (plan.total - plan.pos > 0) line += ` ${plan.total - plan.pos} not started yet.`;
   if (refused) line += ` Jira refused ${refused} (${why}); I left those alone.`;
   if (plan.tooManyRefusals) line += TOO_MANY_REFUSED;
@@ -1858,7 +2032,12 @@ async function listJob(payload, kind, context) {
   if (plan.status === 'done') return { alreadyDone: true, planId, ...(await listReceipt(plan, rand)) };
   if ((plan.leaseUntil && plan.leaseUntil > Date.now()) || !(await takeLock(planId, plan))) return { busy: true, planId, note: 'A chunk of this job is running right now.', ...(await listReceipt(plan, rand)) };
   plan.leaseUntil = Date.now() + LEASE_MS; plan.status = 'working'; plan.chunks = (plan.chunks || 0) + 1;
+  // v31k24: a comment job started from this version on stamps its comments (a hash of the job id - no personal data). A job
+  // started before keeps the text-and-time rule for all its comments (mixing would leave its early comments unfound).
+  if (kind === 'comment' && !plan.firstAppliedAt) plan.commentStamp = createHash('sha256').update('hl-comment:' + rand).digest('hex').slice(0, 24);
   plan.firstAppliedAt ||= Date.now(); // undo looks for this job's own comments inside its time window
+  const changedBefore = plan.changedCount || 0, doneBefore = plan.done || 0; // v31k20 (sixth Codex audit S5); v31k21: comments count by "done"
+  let confirmedOld = 0, seenAt = 0; // v31k23: seenAt = when Jira made the newest item confirmed in this call; v31k22 (eighth Codex audit #1): items found already done by an EARLIER call - nothing posted now
   if (kind === 'worklog') plan.started ||= new Date().toISOString().replace('Z', '+0000'); // one start time for the whole job: lets undo and checks find exactly these
   await savePlan(rand, plan);
 
@@ -1882,12 +2061,17 @@ async function listJob(payload, kind, context) {
       const still = [];
       for (const id of plan.unknown) {
         if (Date.now() - startedAt > CHUNK_MS / 2) { still.push(id); continue; }
-        const there = kind === 'worklog' ? await worklogAlreadyThere(plan, id, me) : await commentAlreadyThere(plan, id, me);
-        if (there === true) { plan.done = (plan.done || 0) + 1; if (kind === 'worklog') plan.newlyChanged = [...(plan.newlyChanged || []), String(id)]; }
-        else if (there === false) plan.retry = [...(plan.retry || []), id];
+        // v31k24 (tenth Codex audit #3): a look that fails (network error) leaves the item unresolved - never half-counted.
+        let there = null;
+        try { there = kind === 'worklog' ? await worklogAlreadyThere(plan, id, me) : await commentAlreadyThere(plan, id, me); } catch { there = null; }
+        if (there === false) plan.retry = [...(plan.retry || []), id];
+        else if (there) { plan.done = (plan.done || 0) + 1; confirmedOld++; seenAt = Math.max(seenAt, there.at || 0); if (kind === 'worklog') plan.newlyChanged = [...(plan.newlyChanged || []), String(id)]; }
         else still.push(id);
       }
       plan.unknown = still;
+      // v31k24 (tenth Codex audit #1): the end time moves in the SAME save that records the confirmations - a call cut off
+      // after this save can no longer lose it.
+      if (seenAt) plan.lastAppliedAt = Math.max(plan.lastAppliedAt || 0, seenAt);
       await savePlan(rand, plan);
     }
     // 2. Items Jira clearly did not do last time (429 / temporary errors): try them again first.
@@ -1952,7 +2136,17 @@ async function listJob(payload, kind, context) {
     plan.status = running > 0 ? 'jira-working' : (r.finished ? 'done' : 'partial');
     if (plan.status === 'done' && plan.kind === 'text') { plan.text = ''; plan.find = ''; plan.textDropped = true; } // undo reads Jira's history
     plan.leaseUntil = 0;
-    plan.lastAppliedAt = Date.now();
+    // v31k20 (sixth Codex audit S5): only a call that changed something moves the job's end (a later hand-written comment of
+    // the same text must not fall inside the job's window just because a call that wrote nothing ran).
+    // v31k21 (seventh Codex audit #4): comments are not recorded as "changed" items, so a call that POSTED comments counts too.
+    // v31k22 (eighth Codex audit #1): a call that only CONFIRMED an earlier call's comment posted nothing - it does not count.
+    // v31k23 (ninth Codex audit #1/#2/#4): a call that only CONFIRMED earlier posts moves the end to when Jira MADE them
+    // (seenAt) - never to now, and never not at all. A confirmed work log also lands in changedCount: not counted as posted.
+    const postedNow = (plan.done || 0) - confirmedOld > doneBefore;
+    const changedNow = (plan.changedCount || 0) - changedBefore > (kind === 'worklog' ? confirmedOld : 0);
+    if (postedNow || changedNow) plan.lastAppliedAt = Date.now();
+    else if (seenAt) plan.lastAppliedAt = Math.max(plan.lastAppliedAt || 0, seenAt);
+    else if (!plan.lastAppliedAt) plan.lastAppliedAt = Date.now();
     plan.lastReceipt = r;
     await savePlan(rand, plan);
     await dropLock(rand);
@@ -2085,7 +2279,7 @@ async function archiveJob(payload, kind) {
   console.log(`[heavy-lifter] ${kind} call dryRun=${dryRun} planId=${planKey(planId) || '-'}`);
 
   if (dryRun) {
-    let ids = [], keys = [], source = null;
+    let ids = [], keys = [], source = null, srcChunks = 0, srcPos = 0;
     if (kind === 'restore') {
       // Restore what an earlier removal job archived (its frozen list, minus what Jira refused), or the keys the user names.
       const from = String(payload.fromPlanId || '').trim();
@@ -2094,7 +2288,7 @@ async function archiveJob(payload, kind) {
         if (!src || src.kind !== 'archive') return { ask: `I have no removal job with id "${from}". Give me the removal job's planId, or the keys to restore.` };
         const all = await idsAt(src, planKey(from), 0, src.pos);
         ids = all.filter((id) => !(src.refused || []).includes(String(id)));
-        source = planKey(from);
+        source = planKey(from); srcChunks = src.chunks || 0; srcPos = src.pos || 0;
       } else {
         ids = String(payload.keys || '').split(/[\s,]+/).map((s) => s.trim().toUpperCase()).filter((s) => /^[A-Z][A-Z0-9_]*-\d+$/.test(s)).slice(0, FIELD_CAP);
       }
@@ -2117,7 +2311,8 @@ async function archiveJob(payload, kind) {
     }
     const rand = randomBytes(8).toString('hex');
     for (let n = 0; n * SHARD < ids.length; n++) await saveShard(rand, n, ids.slice(n * SHARD, (n + 1) * SHARD));
-    await savePlan(rand, { mode: kind, kind, ...(source ? { source } : {}), total: ids.length, pos: 0, done: 0, refused: [], retry: [], refuseReasons: {}, errors: [], chunks: 0, status: 'planned', createdAt: new Date().toISOString() });
+    // v31k19 (fifth Codex audit #3): a restore of a removal job closes that job when it starts, like any undo.
+    await savePlan(rand, { mode: kind, kind, ...(source ? { source, ...(kind === 'restore' ? { srcRand: source, srcChunks, srcPos } : {}) } : {}), total: ids.length, pos: 0, done: 0, refused: [], retry: [], refuseReasons: {}, errors: [], chunks: 0, status: 'planned', createdAt: new Date().toISOString() });
     console.log(`[heavy-lifter] plan=${rand} kind=${kind} frozen=${ids.length}`);
     return {
       plan: kind === 'restore'
@@ -2134,6 +2329,11 @@ async function archiveJob(payload, kind) {
   if (plan.status === 'done') return { alreadyDone: true, planId, ...(await archiveReceipt(plan, rand)) };
   if (plan.status === 'stopped') return { planId, ...(plan.lastReceipt || {}), stopped: true, next: 'Stopped earlier: Jira will not archive these items for you, so nothing more will be tried.' }; // v29: terminal
   if ((plan.leaseUntil && plan.leaseUntil > Date.now()) || !(await takeLock(planId, plan))) return { busy: true, planId, note: 'Part of this job is running right now.', ...(await archiveReceipt(plan, rand)) };
+  if (plan.srcRand && !plan.closedSource) { // v31k19: starting a restore closes the removal job; v31k20 (S1): the undo of a create job closes it too
+    const c = await closeSource(plan);
+    // Not closed now: nothing is written, but the restore counts as ACCEPTED, so "continue" tries it again.
+    if (c !== true) { plan.chunks = (plan.chunks || 0) + 1; if (plan.status === 'planned') plan.status = 'partial'; await savePlan(rand, plan); await dropLock(planId); return notClosedAnswer(c, planId, await archiveReceipt(plan, rand)); }
+  }
   plan.leaseUntil = Date.now() + LEASE_MS; plan.status = 'working'; plan.chunks = (plan.chunks || 0) + 1; plan.notSupported = null;
   // A call that died mid-batch: its batch is simply tried again (archiving/unarchiving twice is harmless).
   if ((plan.inflight || []).length) { plan.retry = [...new Set([...(plan.retry || []), ...plan.inflight])]; plan.inflight = []; }
@@ -2431,6 +2631,28 @@ async function applyRevert(src, key, b, sink) {
   }
 }
 
+/** v31k41 (live test 2026-12-15): read one item directly (no search-index lag) - does it already hold the job's change?
+ *  null = could not read it. Used before calling an approved item "changed after the plan": Jira's search can lag a few
+ *  seconds behind an edit Jira already made, and two searches a moment apart can see different states. */
+async function holdsChangeNow(plan, id) {
+  const field = readFieldOf(plan);
+  let res;
+  try { res = await api.asUser().requestJira(route`/rest/api/3/issue/${id}?fields=${field}`); } catch { return null; }
+  if (!res.ok) return null;
+  const f = ((await res.json()).fields || {})[field];
+  const v = plan.value || {};
+  switch (plan.kind || 'labels') {
+    case 'labels': return (f || []).includes(plan.label) === (plan.mode === 'add');
+    case 'priority': return String((f || {}).name || '') === String(v.name || '');
+    case 'assignee': return v.accountId ? ((f || {}).accountId || null) === v.accountId : !f;
+    case 'duedate': return v.date ? (f || null) === v.date : !f;
+    case 'status': return String((f || {}).name || '').toLowerCase() === String(v.name || '').toLowerCase();
+    case 'parent': return v.key ? ((f || {}).key || null) === v.key : !f;
+    case 'component': case 'fixversion': return (f || []).some((x) => x.name === v.name) === (v.op !== 'remove');
+    case 'sprint': return v.id ? (f || []).some((s) => String(s.id) === String(v.id)) : !(f || []).some((s) => s.state !== 'closed');
+    default: return null;
+  }
+}
 /** Re-read one item (directly, no search-index lag) and confirm it holds the before-value. */
 async function confirmReverted(src, key, b) {
   if (src.kind === 'text') {
@@ -2466,12 +2688,24 @@ async function undoReceipt(plan) {
     : ['worklog', 'link', 'watch'].includes(plan.sourceKind)
     ? `Undone: ${plan.done || 0} of ${plan.total} ${{ worklog: 'work logs from that job are removed', link: 'links from that job are removed', watch: 'watch changes from that job are reversed' }[plan.sourceKind]} (Jira confirmed each one).`
     : `Undone: ${plan.done || 0} of ${plan.total} ${plan.total === 1 ? 'item is' : 'items are'} back to what ${plan.total === 1 ? 'it was' : 'they were'} before ${(plan.source || {}).outside ? 'those changes' : 'the job'} (Jira's own history gave each before-value; I re-read every item counted as back).`;
+  const rc = plan.removedComments || 0; // v31k29 (fifteenth Codex audit #1): the true number of comments removed
+  if (plan.sourceKind === 'comment' && rc > (plan.done || 0)) line += ` At least ${rc} comments carrying the job's stamp were removed (an item can hold more than one copy when Jira showed a post whose answer was lost only later; a delete whose answer was lost is not counted).`; // v31k30 (sixteenth Codex audit #1): a lower bound, said as one
+  const tm = plan.tooMany || []; // v31k26 (twelfth Codex audit #5): Heavy Lifter's own reading limit, said as such and named
+  if (tm.length) line += ` ${tm.length} ${tm.length === 1 ? 'has' : 'have'} more comments than Heavy Lifter reads on one item (20 pages - 2,000 when Jira gives 100 a page), so I left ${tm.length === 1 ? 'it' : 'them'} as ${tm.length === 1 ? 'it is' : 'they are'} (${tm.slice(0, 5).join(', ')}${tm.length > 5 ? ', ...' : ''}).`;
+  const amb = plan.ambiguous || [];
+  if (amb.length) line += ` ${amb.length} ${amb.length === 1 ? 'has' : 'have'} two or more comments with the job's text by you from the job's time, so I could not tell which one the job wrote and left them all (${amb.slice(0, 5).join(', ')}${amb.length > 5 ? ', ...' : ''}).`;
+  const uns = plan.unconfirmedGone || []; // v31k33 (nineteenth Codex audit #1-#3): sent or hidden, but never confirmed by Jira
+  if (uns.length) line += ` ${uns.length} could not be confirmed as removed: a delete may have gone through without Jira's answer reaching Heavy Lifter, or Jira no longer shows you the job's ${{ comment: 'comment', worklog: 'work log', link: 'link' }[plan.sourceKind] || 'change'} there (it gives the same answer when one is deleted and when you may not see it) - check ${uns.length === 1 ? 'it' : 'them'} by hand (${uns.slice(0, 5).join(', ')}${uns.length > 5 ? ', ...' : ''}).`;
   if (later.length) line += ` ${later.length} ${later.length === 1 ? 'was' : 'were'} changed ${(plan.source || {}).outside ? 'again after those changes' : 'after the job'} (by you or someone else), so I left ${later.length === 1 ? 'it' : 'them'} as ${later.length === 1 ? 'it is' : 'they are'} (${later.slice(0, 5).join(', ')}${later.length > 5 ? ', ...' : ''}).`;
   const apps = Object.entries(plan.laterApps || {});
   if (apps.length) line += ` ${apps.map(([k]) => k).slice(0, 5).join(', ')} ${apps.length === 1 ? 'was' : 'were'} changed back by an app or automation account (not a person; if it is an automation rule, it may change them back again).`;
   // v31k12 (Codex final audit P0-2): history is matched to the person running the undo. A job someone ELSE ran shows up
   // here as "not changed by that job" - said plainly, never counted as undone, and the job is not marked undone.
-  if (notOurs) line += (plan.source || {}).outside
+  // v31k40 (live test 2026-12-15): a comment the job posted, later hidden from you by someone else, also lands here - so for
+  // comment / work-log / link undos the honest wording names every possibility and the items, never "no change by that job".
+  const nf = plan.notFoundKeys || [];
+  if (notOurs && ['comment', 'worklog', 'link'].includes(plan.sourceKind)) line += ` ${notOurs} no longer ${notOurs === 1 ? 'shows' : 'show'} the job's ${{ comment: 'comment', worklog: 'work log', link: 'link' }[plan.sourceKind]} to you - it was deleted, it is hidden from you, or someone else ran that job (then they can undo it) - so nothing was removed there${nf.length ? `; check by hand if needed (${nf.slice(0, 5).join(', ')}${nf.length > 5 ? ', ...' : ''})` : ''}.`;
+  else if (notOurs) line += (plan.source || {}).outside
     ? ` ${notOurs} were not changed by that job (nothing to undo).`
     : ` ${notOurs} ${notOurs === 1 ? 'shows' : 'show'} no change by that job made as you, so I left ${notOurs === 1 ? 'it' : 'them'} alone: if another person ran that job, the person who ran it can undo it.`;
   if ((plan.unreadable || []).length) line += ` ${plan.unreadable.length} could not be read (deleted, or you can no longer open them), so they were not undone.`;
@@ -2490,22 +2724,110 @@ async function undoReceipt(plan) {
 
 /** Comment undo: remove the comment that job posted on this item (by me, same text, inside the job's time window). */
 async function undoOneComment(src, id, me) {
-  const r = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/comment?orderBy=-created&maxResults=50`);
-  if (!r.ok) return { result: `retry:${r.status}` };
+  if (src.commentStamp) {
+    // v31k24: the job's own comment = the one carrying its stamp. No time window, no text match: a hand-written twin is never it.
+    // v31k25: every page is read (eleventh Codex audit #1).
+    // v31k28 (fourteenth Codex audit #1): read EVERY comment on the item (steadily), then settle EVERY copy carrying the
+    // job's stamp - a copy can exist when a post whose answer was lost came into view late. The item counts as undone only
+    // when every unedited copy is gone; any failed delete leaves it for "continue" (the next pass sees only what is left).
+    const t1 = Date.now(); // v31k32 (eighteenth Codex audit #3): the 25 s budget counts from the start, scan included
+    const sc = await scanComments(id, true);
+    if (sc.status === 'too-many') return { skip: 'too-many' }; // v31k26: Heavy Lifter's own limit, named as such
+    if (!sc.all) return { result: `retry:${sc.status}` };
+    const copies = sc.all.filter((c) => (!me || (c.author || {}).accountId === me) && hasStamp(c, src.commentStamp));
+    if (!copies.length) return { skip: 'not-changed-by-job' };
+    // v31k25: Jira keeps the stamp when a comment is edited (tested live 2026-12-14: PUT 200, property still there). A job
+    // comment someone edited after the job is THEIR words now: left as it is and named, never deleted by the undo.
+    const unedited = copies.filter((c) => canonAdf(c.body) === canonAdf(adf(src.text)));
+    // v31k29 (fifteenth Codex audit #1): every delete is counted as it happens (removed), and an item where deleting began
+    // is marked (attempted) - a later pass that finds nothing left there names it "could not be confirmed" (v31k33), never
+    // "not changed by the job" and never undone.
+    // Deleting also stops after 25 s (Forge's limit), leaving the rest for "continue".
+    // v31k32 (eighteenth Codex audit #2): "attempted" means a DELETE was actually sent - a failed read is never a started cleanup.
+    let removed = 0, sent = false;
+    let editedSince = 0;
+    for (const c of unedited) {
+      if (Date.now() - t1 > 25000) return { result: 'retry:slow', removed, attempted: sent };
+      // v31k31 (seventeenth Codex audit #1): the list above is a snapshot. Someone can edit a copy after it was read, so
+      // each copy is read again right before its delete; one that changed is theirs now and is left (named as changed).
+      // This narrows the gap to one request: Jira's comment delete takes no "only if unchanged" option, so a change
+      // landing between this read and the delete cannot be caught (named in the guide's limits).
+      let gs;
+      try { gs = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/comment/${c.id}`); }
+      catch { return { result: 'retry:network', removed, attempted: sent }; }
+      // v31k32/v31k33 (eighteenth + nineteenth Codex audits): Jira answers 404 both for "deleted" and for "you may not see
+      // it" (its API reference says so for GET and DELETE) - so a 404 is never taken as removed: the item is named as
+      // "could not be confirmed", never counted undone. Only Jira's own "deleted" answer (2xx) counts.
+      if (gs.status === 404) return { skip: 'unsure', removed, attempted: sent };
+      if (!gs.ok) return { result: okOrRefused(gs), removed, attempted: sent };
+      const nowC = await gs.json();
+      if (canonAdf(nowC.body) !== canonAdf(adf(src.text))) { editedSince++; continue; }
+      if (Date.now() - t1 > 25000) return { result: 'retry:slow', removed, attempted: sent }; // v31k32 (#3): checked again right before the write
+      let ds;
+      sent = true;
+      try { ds = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/comment/${c.id}`, { method: 'DELETE' }); }
+      // v31k34 (twentieth Codex audit #1): a delete that was sent but got no 2xx answer is "lost": the item can never be
+      // counted undone after that, even when a later pass removes another copy there with a confirmed delete.
+      catch { return { result: 'retry:network', removed, attempted: true, lost: true }; }
+      if (ds.status === 404) return { skip: 'unsure', removed, attempted: true, lost: true }; // v31k33 (nineteenth Codex audit #1)
+      if (!ds.ok) return { result: okOrRefused(ds, 'no-delete-right'), removed, attempted: true, lost: lostAnswer(ds) }; // v31k28: never "undone" with a copy left
+      removed++;
+    }
+    if (editedSince || unedited.length < copies.length) return { skip: 'changed-later', removed, attempted: removed > 0 };
+    return { result: 'ok', copies: unedited.length, removed, attempted: true };
+  }
+  // v31k26 (twelfth Codex audit #3): "only one same-text comment in the window" needs EVERY comment read, steadily.
+  const t2 = Date.now(); // v31k33 (nineteenth Codex audit #4): the older-job path keeps the same 25 s budget
+  const sc = await scanComments(id, false);
+  if (sc.status === 'too-many') return { skip: 'too-many' };
+  if (!sc.all) return { result: `retry:${sc.status}` };
   const from = (src.firstAppliedAt || 0) - 5000, to = (src.lastAppliedAt || Date.now()) + 10 * 60 * 1000;
   const want = String(src.text).replace(/\r\n?/g, '\n').trim();
-  const mine = ((await r.json()).comments || []).find((c) => (!me || (c.author || {}).accountId === me) && adfText(c.body).replace(/\r\n?/g, '\n') === want && toMs(c.created) >= from && toMs(c.created) <= to);
-  if (!mine) return { skip: 'not-changed-by-job' };
-  const d = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/comment/${mine.id}`, { method: 'DELETE' });
-  if (d.ok || d.status === 404) return { result: 'ok' };
-  return { result: okOrRefused(d) };
+  const inWindow = sc.all.filter((c) => (!me || (c.author || {}).accountId === me) && adfText(c.body).replace(/\r\n?/g, '\n') === want && toMs(c.created) >= from && toMs(c.created) <= to);
+  if (!inWindow.length) return { skip: 'not-changed-by-job' };
+  // v31k25 (eleventh Codex audit #3): two same-text comments by me inside the job's time on one item - there is no telling
+  // which one the job wrote, so neither is deleted; the item is named.
+  if (inWindow.length > 1) return { skip: 'ambiguous' };
+  const mine = inWindow[0];
+  // v31k27 (thirteenth Codex audit #3): a job comment from before v31k24 made bold / linked / re-lined after the job is an
+  // edit too - left and named, never deleted (adf(text) reads back with the identical structure: measured live 2026-12-14).
+  if (canonAdf(mine.body) !== canonAdf(adf(src.text))) return { skip: 'changed-later' };
+  // v31k31 (seventeenth Codex audit #1): read it again right before the delete - an edit made after the list was read is kept.
+  const g = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/comment/${mine.id}`);
+  if (g.status === 404) return { skip: 'unsure' }; // v31k32/v31k33: 404 can mean "hidden from you" - never "undone"
+  if (!g.ok) return { result: okOrRefused(g) };
+  if (canonAdf((await g.json()).body) !== canonAdf(adf(src.text))) return { skip: 'changed-later' };
+  if (Date.now() - t2 > 25000) return { result: 'retry:slow' }; // v31k33 (#4): checked right before the write
+  let d;
+  try { d = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/comment/${mine.id}`, { method: 'DELETE' }); }
+  catch { return { result: 'retry:network', attempted: true, lost: true }; } // v31k33: a lost answer - the next pass decides, never "no change by that job"
+  if (d.ok) return { result: 'ok', attempted: true };
+  if (d.status === 404) return { skip: 'unsure', attempted: true, lost: true }; // v31k33 (nineteenth Codex audit #1)
+  return { result: okOrRefused(d, 'no-delete-right'), attempted: true, lost: lostAnswer(d) };
+}
+/** v31k34: a DELETE answered with anything but 2xx or a clear "no" (400/401/403) may or may not have happened. */
+function lostAnswer(res) { return !(res.status === 400 || res.status === 401 || res.status === 403); }
+/** v31k34 (twentieth Codex audit #2): send one DELETE and report it by the same rule as comments - only Jira's 2xx is
+ *  "removed"; a 404 (Jira's answer for "deleted" and for "you may not see it") or a lost answer is never counted. */
+async function deleteByRule(path) {
+  let d;
+  try { d = await api.asUser().requestJira(path, { method: 'DELETE' }); }
+  catch { return { result: 'retry:network', attempted: true, lost: true }; }
+  if (d.ok) return { result: 'ok', attempted: true };
+  if (d.status === 404) return { skip: 'unsure', attempted: true, lost: true };
+  return { result: okOrRefused(d, 'no-delete-right'), attempted: true, lost: lostAnswer(d) };
 }
 
 /** Preview + plan for "put the changed-later ones back anyway". Who changed each item is shown to the user here and
  *  never stored or logged; the plan keeps only the item keys. */
 async function putBackAnywayPlan(fromId, undoPlan) {
   const keys = undoPlan.later || [];
+  // v31k34 (twentieth Codex audit #3): items whose removal Jira never confirmed are not "changed later" - say so, never "nothing left out".
+  const uns = undoPlan.unconfirmedGone || [];
+  if (!keys.length && uns.length) return { nothingToUndo: `That undo has nothing that was changed after the job to put back. ${uns.length} could not be confirmed as removed - check ${uns.length === 1 ? 'it' : 'them'} by hand: ${uns.slice(0, 10).join(', ')}${uns.length > 10 ? ', ...' : ''}.` };
   if (!keys.length) return { nothingToUndo: 'That undo left nothing out, so there is nothing more to put back.' };
+  // v31k25: what a comment / work log / link / watch undo leaves out was edited after the job - kept as it is, never forced.
+  if (LIST_UNDO[undoPlan.sourceKind]) return { nothingToUndo: `Those ${keys.length} were edited after the job (by you or someone else), so they are kept as they are. Remove them by hand if you want them gone: ${keys.slice(0, 10).join(', ')}${keys.length > 10 ? ', ...' : ''}.` };
   const s = undoPlan.source || {};
   const items = await resolveRefs(keys);
   if (!items.length) return { nothingToUndo: 'Those items are no longer visible to you, so there is nothing to put back.' };
@@ -2518,7 +2840,8 @@ async function putBackAnywayPlan(fromId, undoPlan) {
   }
   const rand = randomBytes(8).toString('hex');
   for (let n = 0; n * SHARD < keys.length; n++) await saveShard(rand, n, keys.slice(n * SHARD, (n + 1) * SHARD));
-  await savePlan(rand, { mode: 'undo', kind: 'undo', force: true, sourceKind: undoPlan.sourceKind, source: s,
+  // v31k19 (fifth Codex audit #2): the forced undo carries its job's id, so it closes the job too.
+  await savePlan(rand, { mode: 'undo', kind: 'undo', force: true, ...(undoPlan.srcRand ? { srcRand: undoPlan.srcRand, srcChanged: undoPlan.srcChanged, srcChunks: undoPlan.srcChunks } : {}), sourceKind: undoPlan.sourceKind, source: s,
     total: keys.length, pos: 0, done: 0, later: [], notOurs: 0, refused: [], retry: [], unconfirmed: [], refuseReasons: {}, chunks: 0, status: 'planned', createdAt: new Date().toISOString() });
   return {
     plan: `Put back ${keys.length} item(s) that were changed AFTER the job, overwriting those later changes:\n${lines.join('\n')}${items.length > 20 ? `\n...and ${items.length - 20} more.` : ''}`,
@@ -2551,8 +2874,7 @@ async function undoOneWorklog(src, id, me) {
   if (!r.ok) return { result: `retry:${r.status}` };
   const w = ((await r.json()).worklogs || []).find((x) => (!me || (x.author || {}).accountId === me) && Date.parse(x.started) === Date.parse(src.started));
   if (!w) return { skip: 'not-changed-by-job' };
-  const d = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/worklog/${w.id}`, { method: 'DELETE' });
-  return { result: d.ok || d.status === 404 ? 'ok' : okOrRefused(d) };
+  return deleteByRule(route`/rest/api/3/issue/${id}/worklog/${w.id}`);
 }
 /** Undo one link: remove the link this job made (same type, same other item, same direction). */
 async function undoOneLink(src, id) {
@@ -2560,8 +2882,7 @@ async function undoOneLink(src, id) {
   if (!r.ok) return { result: `retry:${r.status}` };
   const l = (((await r.json()).fields || {}).issuelinks || []).find((x) => linkMatches(src, x));
   if (!l) return { skip: 'not-changed-by-job' };
-  const d = await api.asUser().requestJira(route`/rest/api/3/issueLink/${l.id}`, { method: 'DELETE' });
-  return { result: d.ok || d.status === 404 ? 'ok' : okOrRefused(d) };
+  return deleteByRule(route`/rest/api/3/issueLink/${l.id}`);
 }
 /** Undo one watch change: the opposite of what the job did. */
 async function undoOneWatch(src, id, me) {
@@ -2581,7 +2902,7 @@ async function undoJob(payload) {
 
   if (dryRun) {
     const fromId = String(payload.fromPlanId || '').trim();
-    const src = fromId ? await loadPlan(fromId) : undefined;
+    let src = fromId ? await loadPlan(fromId) : undefined;
     if (!src) return { ask: `Which job should I undo? Give me its planId (it is in the job's plan and receipt).` };
     if (src.broken) return { blocked: src.broken };
     // v22: undoing a comment, a team word or lost requests needs the job's sealed words - only the chat that ran it holds the key.
@@ -2589,16 +2910,30 @@ async function undoJob(payload) {
       return { ask: 'That job\'s words are sealed with a key that only the chat which ran it holds. Undo it from that chat: ask Heavy Lifter there to undo it.' };
     if (src.kind === 'archive') return archiveJob({ fromPlanId: fromId }, 'restore'); // removals come back with restore
     if (src.kind === 'obj') return objUndoPlan(fromId, src); // a sprint / release: the opposite job, shown first
+    if (src.kind === 'create' && ((src.inflight || []).length || src.settling)) {
+      // v31k21 (seventh Codex audit #6): lines whose outcome is not confirmed are settled HERE (by the job's stamp in Jira) -
+      // never by "continue", which would also create the lines not sent yet. Lines in "retry" were definitely not created.
+      if (!(await takeLock(fromId, src, { forward: false }))) return { ask: 'A part of that job is running right now. Ask me to undo it again in a moment.' };
+      try {
+        const fresh = await loadPlan(fromId);
+        if (!fresh || fresh.broken) return { ask: 'That job changed while I was checking it. Ask me to undo it again.' };
+        await settleCreateInflight(fresh, planKey(fromId), Date.now());
+        await savePlan(fromId, fresh);
+        if (fresh.settling || (fresh.inflight || []).length) return { ask: 'Checking what Jira already made from that create job (its search lags right after creating) - ask me to undo it again in a minute. Nothing is created meanwhile.' };
+        src = fresh;
+      } finally { await dropLock(fromId); }
+    }
     if (src.kind === 'create' || src.kind === 'request') {
       // Undo of a create job (or of raised service requests) = remove exactly the items it created (archived: hidden everywhere, nothing erased).
-      if ((src.inflight || []).length || src.settling || (src.retry || []).length) return { ask: `That create job has ${(src.inflight || []).length + (src.retry || []).length} line(s) whose outcome is not confirmed yet. Say "continue" on that create job first so I can confirm exactly what Jira made - then undo removes all of it.`, continuePlanId: fromId };
+      if (src.kind === 'request' && ((src.inflight || []).length || src.settling || (src.retry || []).length)) return { ask: `That create job has ${(src.inflight || []).length + (src.retry || []).length} line(s) whose outcome is not confirmed yet. Say "continue" on that create job first so I can confirm exactly what Jira made - then undo removes all of it.`, continuePlanId: fromId };
       if (src.kind === 'request' && (src.unknown || []).length && await recoverLostRequests(src, planKey(fromId))) await savePlan(fromId, src);
       const ids = await changedRefs(planKey(fromId), src);
       const lostNote = src.kind === 'request' && (src.unknown || []).length ? ` ${src.unknown.length} request(s) whose answer was lost could not be found, so this undo cannot remove them - check by hand: ${src.unknown.map((i) => `"${(src.lines || [])[i] || `line ${i + 1}`}"`).join(', ').slice(0, 200)}.` : '';
       if (!ids.length) return { nothingToUndo: 'That create job made nothing, so there is nothing to undo.' };
       const arand = randomBytes(8).toString('hex');
       for (let n = 0; n * SHARD < ids.length; n++) await saveShard(arand, n, ids.slice(n * SHARD, (n + 1) * SHARD));
-      await savePlan(arand, { mode: 'archive', kind: 'archive', source: planKey(fromId), total: ids.length, pos: 0, done: 0, refused: [], retry: [], refuseReasons: {}, errors: [], chunks: 0, status: 'planned', createdAt: new Date().toISOString() });
+      // v31k20 (sixth Codex audit S1): this undo of a create job closes that job when it starts - continuing it would create more.
+      await savePlan(arand, { mode: 'archive', kind: 'archive', source: planKey(fromId), srcRand: planKey(fromId), srcChunks: src.chunks || 0, srcPos: src.pos || 0, srcChanged: src.changedCount || 0, total: ids.length, pos: 0, done: 0, refused: [], retry: [], refuseReasons: {}, errors: [], chunks: 0, status: 'planned', createdAt: new Date().toISOString() });
       return { plan: `Undo that create job: remove the ${ids.length} work items it created (archived: hidden from searches, boards and lists - nothing is erased, and they can be brought back).${src.pos < src.total ? ` (${src.total - src.pos} lines of that job were never started - nothing to remove for them.)` : ''}${lostNote}`, planId: arand, next: `To go ahead, confirm and I will start it with dryRun false and planId ${arand}.` };
     }
     if (src.kind === 'delete') return { cannotUndo: 'That was a PERMANENT delete. Jira has no recycle bin, so it cannot be undone. (A normal "delete" with Heavy Lifter archives instead, which can be undone.)' };
@@ -2606,23 +2941,49 @@ async function undoJob(payload) {
     if (src.kind === 'undo' && String(payload.putBackChangedLater || '').toLowerCase() === 'true') return putBackAnywayPlan(fromId, src);
     if (src.kind === 'restore' || src.kind === 'undo') return { cannotUndo: 'That job was itself an undo/restore. To reverse it, ask for the original change again.' };
     const srcRand = planKey(fromId);
+    // v31k18 (third Codex audit #4): this check runs twice - now, and again on a fresh copy of the job once its lock is held,
+    // so a planner that read the job before another undo was made and finished cannot act on that stale copy.
+    const undoGate = async (src) => {
     if (src.undoPlanId) {
       const prev = await kvs.get(`plan:${src.undoPlanId}`);
+      // v31k18 (#2): an earlier undo of this job that has STARTED closes the job for good (also for undos made before this
+      // mark existed), whatever undo plan is shown next.
+      // v31k19: an earlier undo of this job that STARTED closed it (the contract), also for undos made before the mark existed.
+      if (prev && prev.chunks > 0) await kvs.set(undoneKey(srcRand), Date.now(), TTL30).catch(() => {});
       // A plan that was shown but never confirmed does not block a fresh one (running both is harmless: an item our undo
       // already put back is recognised from Jira's history and only counted).
       // Fully undone -> refuse a second undo. An undo that left items behind (Jira refused them, or they were changed
       // later) may be tried again: items already back are recognised from history and only counted.
-      const leftBehind = prev && ((prev.refused || []).length + (prev.later || []).length + (prev.stuck || []).length + (prev.unreadable || []).length + (prev.notOurs || 0)); // v29l: unread = left behind; v31k12: not-ours too
+      const leftBehind = prev && ((prev.refused || []).length + (prev.later || []).length + (prev.stuck || []).length + (prev.unreadable || []).length + (prev.notOurs || 0) + (prev.ambiguous || []).length + (prev.tooMany || []).length + (prev.unconfirmedGone || []).length); // v29l: unread = left behind; v31k12: not-ours too; v31k27: ambiguous / too many comments too
       // "continue" only when the earlier undo really has work left or is running right now (measured live 2026-12-11:
       // "an undo is in progress" was said about one with nothing left, so "continue" would have done nothing).
       const workLeft = prev && (prev.pos < prev.total || (prev.retry || []).length || (prev.inflight || []).length || (prev.unconfirmed || []).length || (prev.leaseUntil || 0) > Date.now());
-      if (prev && !workLeft && !leftBehind && prev.status !== 'planned') return { cannotUndo: 'That job was already undone.', undoPlanId: src.undoPlanId };
-      if (prev && workLeft && prev.status !== 'planned') return { ask: 'That job already has an undo in progress. Continue that undo where it started (its chat, or the Continue button on the jobs page) - that answer holds the plan to continue.', undoInProgress: true }; // v29d: the stored id is the short one (its key lives only in that chat)
+      // v31k15: never "already undone" while a Jira task of the job is unresolved - its items may be missing from that undo.
+      const tasksOpen = (src.tasks || []).some((t) => !FINAL.includes(t.status));
+      // v31k18 (third Codex audit #7): nor while the job has recorded changes made AFTER that undo was planned (a Jira task
+      // whose list arrived later) - those items are not in that undo.
+      const changedSince = prev && prev.srcChanged !== undefined && (src.changedCount || 0) > prev.srcChanged;
+      if (prev && !workLeft && !leftBehind && !tasksOpen && !changedSince && prev.status !== 'planned') return { cannotUndo: 'That job was already undone.', undoPlanId: src.undoPlanId };
+      // v31k13 (Codex second pass): an undo that stopped part-way can only be continued with the key its planId carries,
+      // and that key lives only where the undo started (a closed chat, a reloaded jobs page). So: while that undo is
+      // RUNNING right now, wait; once it has stopped, a fresh undo plan carries on. Safe: every item is re-read from Jira's
+      // history first (already back = counted, nothing written; changed since = left alone; a write of unknown outcome
+      // keeps its pending mark, which blocks other undos' writes on that item until it settles).
+      if (prev && workLeft && (prev.leaseUntil || 0) > Date.now() && prev.status !== 'planned') return { ask: 'That job\'s undo is running right now. Ask again in a minute.', undoInProgress: true };
     }
+    return null;
+    };
+    { const g = await undoGate(src); if (g) return g; }
     // Undo planning changes the source job (its tasks' progress, its undoPlanId): hold the source job's lock while doing it,
     // so a status check at the same moment cannot save a stale copy over it (review round 2, #5).
-    if (!(await takeLock(fromId, src))) return { ask: 'A part of that job is running right now. Ask me to undo it again in a moment.' };
+    if (!(await takeLock(fromId, src, { forward: false }))) return { ask: 'A part of that job is running right now. Ask me to undo it again in a moment.' };
     try {
+    { // v31k18 (#4): from here on, work only on the job as it is NOW.
+      const fresh = await loadPlan(fromId);
+      if (!fresh || fresh.broken) return { ask: 'That job changed while I was planning its undo. Ask me to undo it again.' };
+      src = fresh;
+      const g = await undoGate(src); if (g) return g;
+    }
     // Jira's bulk tasks record what they changed only when someone checks on them: check now (2026-12-11 review).
     if ((src.tasks || []).length) {
       const stillRunning = await pollTasks(src);
@@ -2634,12 +2995,19 @@ async function undoJob(payload) {
     if (!refs.length) return { nothingToUndo: 'That job changed nothing I can find, so there is nothing to undo.' };
     const rand = randomBytes(8).toString('hex');
     for (let n = 0; n * SHARD < refs.length; n++) await saveShard(rand, n, refs.slice(n * SHARD, (n + 1) * SHARD));
+    // v31k36 (twenty-first Codex audit #2): a fresh undo after an earlier one of a comment / work-log / link job keeps
+    // what that one could not confirm - an item with an unanswered delete there is never counted undone here either.
+    let carry = {};
+    if (src.undoPlanId && ['comment', 'worklog', 'link'].includes(src.kind)) {
+      let pv; try { pv = await loadPlan(src.undoPlanId); } catch { pv = undefined; }
+      if (pv && !pv.broken) carry = { lostDelete: [...new Set([...(pv.lostDelete || []), ...(pv.unconfirmedGone || []), ...(pv.inflight || [])].map(String))], cleanupStarted: [...new Set((pv.cleanupStarted || []).map(String))] };
+    }
     src.undoPlanId = rand; await savePlan(fromId, src); // one undo per job
     // The source job's settings are copied WITHOUT any person (an assign job's person stays only in its own planId).
-    await savePlan(rand, { mode: 'undo', kind: 'undo', sourceKind: src.kind || 'labels', source: { kind: src.kind, mode: src.mode, label: src.label, text: src.text, field: src.field, find: src.find, timeSpent: src.timeSpent, started: src.started, linkType: src.linkType, dir: src.dir, target: src.target, op: src.op,
+    await savePlan(rand, { mode: 'undo', kind: 'undo', srcRand, srcChanged: src.changedCount || 0, srcChunks: src.chunks || 0, srcPos: src.pos || 0, sourceKind: src.kind || 'labels', source: { kind: src.kind, mode: src.mode, label: src.label, text: src.text, commentStamp: src.commentStamp, field: src.field, find: src.find, timeSpent: src.timeSpent, started: src.started, linkType: src.linkType, dir: src.dir, target: src.target, op: src.op,
       value: src.kind === 'assignee' ? ((src.value || {}).fingerprint || (src.value || {}).accountId ? { set: true } : {}) : src.value,
-      firstAppliedAt: src.firstAppliedAt, lastAppliedAt: src.lastAppliedAt },
-      total: refs.length, pos: 0, done: 0, later: [], notOurs: 0, refused: [], retry: [], unconfirmed: [], refuseReasons: {}, chunks: 0, status: 'planned', createdAt: new Date().toISOString() });
+      firstAppliedAt: src.firstAppliedAt, lastAppliedAt: Math.max(src.lastAppliedAt || 0, ...(src.tasks || []).filter((t) => t.idsRecorded && (t.status === 'DEAD' || !FINAL.includes(t.status))).map((t) => t.provisionalEnd || 0)) || src.lastAppliedAt }, // v31k19: a task Jira never answered about ends at its provisional time
+      total: refs.length, pos: 0, done: 0, later: [], notOurs: 0, refused: [], retry: [], unconfirmed: [], refuseReasons: {}, chunks: 0, status: 'planned', createdAt: new Date().toISOString(), ...carry });
     return {
       plan: `Undo that job on ${refs.length} items: put back exactly what each item had before it, using Jira's own history. Items someone changed after the job are left alone and named.`,
       planId: rand, next: `To go ahead, confirm and I will start it with dryRun false and planId ${rand}.`
@@ -2654,11 +3022,28 @@ async function undoJob(payload) {
   const rand = planKey(planId);
   if (plan.status === 'done') return { alreadyDone: true, planId, ...(await undoReceipt(plan)) };
   if ((plan.leaseUntil && plan.leaseUntil > Date.now()) || !(await takeLock(planId, plan))) return { busy: true, planId, ...(await undoReceipt(plan)) };
+  if (plan.srcRand && !plan.closedSource) { // v31k19: accepting the undo closes its job (closeSource) - before anything is written
+    const c = await closeSource(plan);
+    // Not closed now: nothing is written, but the undo counts as ACCEPTED, so "continue" tries it again.
+    if (c !== true) { plan.chunks = (plan.chunks || 0) + 1; if (plan.status === 'planned') plan.status = 'partial'; await savePlan(rand, plan); await dropLock(planId); return notClosedAnswer(c, planId, await undoReceipt(plan)); }
+  }
   plan.leaseUntil = Date.now() + LEASE_MS; plan.status = 'working'; plan.chunks = (plan.chunks || 0) + 1;
   plan.firstAppliedAt ||= Date.now(); plan.lastAppliedAt = Date.now(); // v24: the undo's own time window (the paper trail reads it)
   await savePlan(rand, plan);
   // v30: an outside undo's person rides in the planId; it goes into a COPY of the source, never into what is stored.
-  const src = plan.source && plan.source.outside ? { ...plan.source, author: (plan.value || {}).accountId || undefined } : plan.source;
+  let src = plan.source && plan.source.outside ? { ...plan.source, author: (plan.value || {}).accountId || undefined } : plan.source;
+  // v31k25 (eleventh Codex audit #2): an undo planned by an older version did not copy the comment job's stamp - read it
+  // from the job itself, so a stamped job is never undone by the text-and-time guess.
+  // v31k26 (twelfth Codex audit #2): a read that fails proves nothing about the job - nothing is undone until it succeeds
+  // (never the text-and-time guess on a maybe-stamped job). What it finds is kept in the undo plan.
+  let identityUnknown = false;
+  if (plan.sourceKind === 'comment' && src && !src.commentStamp && plan.srcRand && !(plan.source || {}).stampChecked) {
+    let orig;
+    try { orig = await loadPlan(plan.srcRand); } catch { orig = undefined; }
+    if (orig && orig.commentStamp) { src = { ...src, commentStamp: orig.commentStamp }; plan.source = { ...plan.source, commentStamp: orig.commentStamp }; }
+    else if (orig && !orig.broken) plan.source = { ...plan.source, stampChecked: true }; // started before v31k24: no stamp
+    else identityUnknown = true;
+  }
   // A call that died mid-batch left items "in flight"; unconfirmed items get another look. Both are re-checked from Jira's
   // history (already back -> counted, still to do -> done now), so nothing is lost and nothing is applied twice.
   if ((plan.inflight || []).length || (plan.unconfirmed || []).length) {
@@ -2668,6 +3053,9 @@ async function undoJob(payload) {
     const again = [];
     for (const k of plan.unconfirmed || []) { plan.rechecks[k] = (plan.rechecks[k] || 0) + 1; if (plan.rechecks[k] >= 3) plan.stuck.push(k); else again.push(k); }
     plan.retry = [...new Set([...(plan.retry || []), ...(plan.inflight || []), ...again].map(String))];
+    // v31k35: a comment / work-log / link undo call that died mid-batch may have sent deletes whose answers were never
+    // recorded - its in-flight items are treated like a lost delete answer: never counted undone, named if unconfirmed.
+    if (['comment', 'worklog', 'link'].includes(plan.sourceKind)) plan.lostDelete = [...new Set([...(plan.lostDelete || []), ...(plan.inflight || []).map(String)])];
     plan.inflight = []; plan.unconfirmed = [];
     await savePlan(rand, plan);
   }
@@ -2694,9 +3082,26 @@ async function undoJob(payload) {
         if (unread.length) plan.unreadable = [...new Set([...(plan.unreadable || []), ...unread])].slice(0, 5000);
       }
       if (LIST_UNDO[plan.sourceKind]) {
-        const rs = await Promise.all(items.map((x) => LIST_UNDO[plan.sourceKind](src, x.id, me).catch(() => ({ result: 'retry:network' }))));
+        const canWriteL = !plan.srcRand || !!plan.closedSource; // v31k19: closed when the undo started (closeSource)
+        const rs = identityUnknown ? items.map(() => ({ result: 'retry:job-unreadable' })) // v31k26
+          : canWriteL ? await Promise.all(items.map((x) => LIST_UNDO[plan.sourceKind](src, x.id, me).catch(() => ({ result: 'retry:network' })))) : items.map(() => ({ result: 'retry:source-busy' }));
         rs.forEach((r, j) => {
-          if (r.skip) plan.notOurs++;
+          // v31k29: count every comment actually removed; remember items where removing began (see undoOneComment)
+          if (r.removed) plan.removedComments = (plan.removedComments || 0) + r.removed;
+          if (r.attempted) plan.cleanupStarted = [...new Set([...(plan.cleanupStarted || []), String(items[j].key)])];
+          // v31k33 (nineteenth Codex audit #2): Jira lists only the comments you may see, so "nothing left" after a delete
+          // was sent is NOT proof it was removed - such an item is named as "could not be confirmed", never counted undone.
+          // v31k34 (twentieth Codex audit #1): an item where any delete went unanswered is never counted undone - not even
+          // when a later pass removes the last copy there with a confirmed delete.
+          if (r.lost) plan.lostDelete = [...new Set([...(plan.lostDelete || []), String(items[j].key)])];
+          const lostHere = (plan.lostDelete || []).includes(String(items[j].key)) || (plan.lostDelete || []).includes(String(items[j].id)); // v31k35: killed calls record refs
+          if ((r.skip === 'not-changed-by-job' && ((plan.cleanupStarted || []).includes(String(items[j].key)) || lostHere)) || r.skip === 'unsure' || (r.result === 'ok' && lostHere)) { if (!(plan.unconfirmedGone || []).includes(String(items[j].key))) plan.unconfirmedGone = [...(plan.unconfirmedGone || []), String(items[j].key)]; }
+          else if (r.skip === 'changed-later') { plan.later = [...(plan.later || []), items[j].key]; // v31k25: an edited job comment
+            // v31k36 (twenty-first Codex audit #3): an edited copy left, and an earlier delete there never answered - name both.
+            if (lostHere && !(plan.unconfirmedGone || []).includes(String(items[j].key))) plan.unconfirmedGone = [...(plan.unconfirmedGone || []), String(items[j].key)]; }
+          else if (r.skip === 'ambiguous') plan.ambiguous = [...(plan.ambiguous || []), items[j].key]; // v31k25
+          else if (r.skip === 'too-many') plan.tooMany = [...(plan.tooMany || []), items[j].key]; // v31k26
+          else if (r.skip) { plan.notOurs++; if (r.skip === 'not-changed-by-job') plan.notFoundKeys = [...(plan.notFoundKeys || []), String(items[j].key)].slice(0, 5000); } // v31k40: named
           else if (r.result === 'ok') plan.done++;
           else if (r.result.startsWith('refused')) addRefusal(plan, 'refused', items[j].key, r.result);
           else plan.retry = [...(plan.retry || []), items[j].key];
@@ -2739,10 +3144,12 @@ async function undoJob(payload) {
             catch (e) { pendFail.add(id); }
           }));
         }
+        const canWrite = !plan.srcRand || !!plan.closedSource; // v31k19: closed when the undo started (closeSource)
         results = await Promise.all(plans.map(async ({ x, p }) => {
           try {
             if (p.skip) return { x, skip: p.skip, by: p.by };
             if (p.already) return { x, r: 'ok', ok: await confirmReverted(src, x.key, p.before) }; // our earlier undo already did it
+            if (!canWrite) return { x, r: 'retry:source-busy' };
             if (pendFail.has(String(x.id))) return { x, r: 'retry:storage' }; // v31h: no pending mark, no write
             let r;
             try { r = await applyRevert(src, x.key, p.before, plan); } catch (e) { unsureNow.add(String(x.id)); throw e; } // outcome not known
@@ -2832,7 +3239,7 @@ async function undoJob(payload) {
     keptOnPurpose ? `${keptOnPurpose} item(s) changed after the job ${keptOnPurpose === 1 ? 'was' : 'were'} left as ${keptOnPurpose === 1 ? 'it is' : 'they are'} on purpose (named above).` : '',
     couldNot ? `${couldNot} item(s) could not be put back (named above).` : '',
   ].filter(Boolean).join(' ');
-  const offer = r.changedLater && !plan.force && !(plan.source || {}).outside ? ` The ${r.changedLater} changed after the job can still be put back: if the user wants that, call undo-job with fromPlanId ${planId} and putBackChangedLater true - it first shows each one (what it is now and who changed it) and changes nothing until they confirm.` : '';
+  const offer = r.changedLater && !plan.force && !(plan.source || {}).outside && !LIST_UNDO[plan.sourceKind] ? ` The ${r.changedLater} changed after the job can still be put back: if the user wants that, call undo-job with fromPlanId ${planId} and putBackChangedLater true - it first shows each one (what it is now and who changed it) and changes nothing until they confirm.` : '';
   return { planId, ...r, next: (r.finished ? (doneWords ? `Finished. ${doneWords}` : 'Finished.') : plan.throttled ? 'Jira asked me to slow down. Wait a minute or two, then say "continue" - nothing is lost; the undo picks up where it stopped.' : `More remain. Say "continue" and I will do the next part.`) + offer };
 }
 
@@ -3544,8 +3951,12 @@ async function runMoves(a, plan) {
     const mv = moves[m];
     const task = plan.moveTasks[m];
     if (task && !task.final) {
+      task.at ||= Date.now(); // v31k22 (eighth Codex audit #2): a task saved before "at" existed counts from now - never as ancient
       const q = await readJson(route`/rest/api/3/bulk/queue/${task.taskId}`);
       if (q.status === 200 && !FINAL.includes(q.body.status)) return { ok: false, retry: true, receipt: `Jira is moving the items to ${mv.project} now (${q.body.progressPercent ?? 0}% done). Ask me to continue in a moment - nothing is sent twice.` };
+      // v31k21 (seventh Codex audit #3): a progress read that FAILED says nothing about the task - it may still be moving
+      // items. It is never taken as "finished" (which led to the items being sent again) while Jira may still hold it (14 days).
+      if (q.status !== 200 && Date.now() - (task.at || 0) < 14 * 24 * 3600 * 1000) return { ok: false, retry: true, receipt: `Jira did not answer about the move to ${mv.project} just now (${q.status}). Ask me to continue in a moment - nothing is sent again while Jira may still be doing it.` };
       task.final = true; task.status = q.body.status || `UNKNOWN(${q.status})`;
       task.refused = Object.keys(q.body.failedAccessibleIssues || {}).map(String);
       task.why = String(JSON.stringify(Object.values(q.body.failedAccessibleIssues || {})[0] || '')).slice(0, 160);
@@ -3558,7 +3969,7 @@ async function runMoves(a, plan) {
     const r = await send(route`/rest/api/3/bulk/issues/move`, { sendBulkNotification: false, targetToSourcesMapping: { [`${mv.project},${mv.typeId}`]: { inferFieldDefaults: true, inferStatusDefaults: true, inferClassificationDefaults: true, issueIdsOrKeys: todo } } });
     if (!r.ok) return objFail(r, `move the items to ${mv.project}`);
     const body = await r.json().catch(() => ({}));
-    plan.moveTasks[m] = { taskId: String(body.taskId || ''), tries: ((task || {}).tries || 0) + 1, refused: [...refused] };
+    plan.moveTasks[m] = { taskId: String(body.taskId || ''), at: Date.now(), tries: ((task || {}).tries || 0) + 1, refused: [...refused] };
     return { ok: false, retry: true, receipt: `Jira accepted moving ${todo.length} work item${todo.length === 1 ? '' : 's'} to ${mv.project} and is doing it now. Ask me to continue in a moment to check - nothing is sent twice.` };
   }
   // Every step is finished: read where every item is now, by id.
@@ -4552,6 +4963,57 @@ export const planTeamWord = planOnly(teamWordPlan);
 const RUNNERS = { add: bulkAddLabel, remove: bulkRemoveLabel, edit: bulkEditField, status: bulkMoveStatus, comment: bulkComment, delete: bulkDelete,
   worklog: bulkLogWork, link: bulkLink, watch: bulkWatch, text: bulkEditText, create: bulkCreate, undo: undoJobAction, archive: undoJobAction, restore: undoJobAction, obj: objJob, request: requestJob };
 
+/** v31k15 (live 2026-12-14, one-atlas-eiso): an undo of a label job was 88 items from done when "continue" in the same chat
+ *  ran the ORIGINAL job forward again - it re-applied the label to 174 items and handed Jira 2,000 more, the opposite of
+ *  what the user was doing. A job that has an undo which has started is CLOSED: it never runs forward again. (An undo that
+ *  was only shown and never accepted does not close it.) Returns the refusal, or null when the job may run. */
+/** v31k19 (third, fourth and fifth Codex audits). THE CONTRACT: accepting an undo CLOSES its job for good - the job never
+ *  runs forward again; to make that change again, make a new plan. (v31k18b closed lazily, only on the first write; Codex's
+ *  fifth pass showed that opened more holes than it closed - see research/codex-audit5-full-20261214.md.)
+ *  Called when the undo starts, before it writes anything. Under the JOB's lock (so no forward step of the job is half-way
+ *  through), it refuses a STALE undo plan - the job ran forward after the undo was planned, so the plan's item list may be
+ *  short - and a job that still has a Jira bulk task out (its edits could land after the undo); then it writes the mark
+ *  that forward runs check under their own lock (takeLock). Returns true (closed), 'stale', 'tasks', or false (the job is
+ *  running a step, or storage did not answer - a failed read is never "the job is gone"). Undos with no source job pass. */
+async function closeSource(plan) {
+  if (!plan.srcRand || plan.closedSource) return true;
+  let sp;
+  try { sp = await kvs.get(`plan:${plan.srcRand}`); } catch (e) { return false; }
+  if (sp === undefined || sp === null) { plan.closedSource = true; return true; } // the job's record is gone (30 days): nothing can run it
+  if (!(await takeLock(plan.srcRand, sp, { forward: false }))) return false;
+  try {
+    // v31k20 (sixth Codex audit S4): decide on the job as it is NOW, read again while holding its lock.
+    try { sp = await kvs.get(`plan:${plan.srcRand}`); } catch (e) { return false; }
+    if (!sp) { plan.closedSource = true; return true; }
+    // Stale: the job moved on after this undo was planned (more steps, more recorded changes, or - for a frozen-list job
+    // such as a removal - further along its list; sixth Codex audit S6).
+    if ((plan.srcChunks !== undefined && (sp.chunks || 0) > plan.srcChunks) || (plan.srcChanged !== undefined && (sp.changedCount || 0) > plan.srcChanged) || (plan.srcPos !== undefined && (sp.pos || 0) > plan.srcPos)) return 'stale';
+    if ((sp.tasks || []).some((t) => !FINAL.includes(t.status))) return 'tasks';
+    await kvs.set(undoneKey(plan.srcRand), Date.now(), TTL30); plan.closedSource = true;
+  } catch (e) { /* not closed */ }
+  finally { await dropLock(plan.srcRand); }
+  return !!plan.closedSource;
+}
+/** The answer when closeSource could not close the job (the undo then writes nothing). */
+async function notClosedAnswer(c, planId, receipt) {
+  if (c === 'stale') return { blocked: 'Nothing was changed: that job ran again after this undo was planned, so this undo plan may not cover everything it changed. Ask me to undo the job again - a new plan covers it all.', planId };
+  return { busy: true, planId, note: c === 'tasks' ? 'Jira is still working on part of the job being undone - ask again once it has finished.' : 'The job being undone is running a step right now (or storage did not answer) - ask again in a moment.', ...receipt };
+}
+
+async function undoneBlock(plan, planId) {
+  if (!plan || plan.mode === 'undo' || plan.kind === 'undo') return null;
+  // v31k18 (third Codex audit #2): the mark written by the undo's first step decides; the job's undo pointer can be replaced
+  // by a newer plan that was only shown, so on its own it cannot reopen a job. A mark we cannot read = refuse.
+  const closed = await kvs.get(undoneKey(planKey(planId))).catch(() => 'read-failed');
+  if (!closed) {
+    if (!plan.undoPlanId) return null;
+    const u = await kvs.get(`plan:${plan.undoPlanId}`).catch(() => undefined);
+    if (u && u.status === 'planned' && !(u.chunks > 0)) return null; // the undo was shown but never started
+
+  }
+  return { blocked: 'Nothing was changed: that job has been undone (or its undo is under way), so running it forward again would put back what the undo removed. To carry on the UNDO, continue the undo\'s own plan; to make this change again, make a new plan.', planId };
+}
+
 /** The ONE step behind Rovo's Accept/Decline card: run a plan the user just saw. */
 export async function runPlan(payload, context) {
   const planId = String(payload.planId || '').trim();
@@ -4561,6 +5023,7 @@ export async function runPlan(payload, context) {
   if (plan.sealedNoKey) return { blocked: 'Nothing was changed: that planId is missing its last part (the key to the job\'s details). Use the exact planId from the plan.', planId };
   const run = RUNNERS[plan.mode];
   if (!run) return { blocked: `Nothing was changed: I cannot run a plan of type ${plan.mode}.`, planId };
+  { const b = await undoneBlock(plan, planId); if (b) return b; }
   if (!(plan.chunks > 0)) {
     // First run: the card the user accepted must show this plan's own words.
     const want = await kvs.get(cardKey(planId));
@@ -4579,6 +5042,7 @@ export async function continuePlan(payload, context) {
   if (plan.broken) return { blocked: `Nothing was changed: ${plan.broken}`, planId };
   if (plan.sealedNoKey) return { blocked: 'Nothing was changed: that planId is missing its last part (the key to the job\'s details). Use the exact planId from the plan.', planId };
   if (!(plan.chunks > 0)) return { blocked: 'Nothing was changed: that plan has not been accepted yet. Call run-plan so the user sees the Accept/Decline card first.', planId };
+  { const b = await undoneBlock(plan, planId); if (b) return b; }
   return withTrail(await RUNNERS[plan.mode]({ planId, dryRun: 'false', confirm: payload.confirm }, context), planId);
 }
 
@@ -4593,7 +5057,9 @@ export async function continuePlan(payload, context) {
 // =====================================================================================
 const CREATE_BATCH = 50;
 const CREATE_CAP = 1000;
-const STAMP_SETTLE_MS = 90000; // after this long, Jira's search has caught up: a missing stamp means it was not created
+// After this long, Jira's search has caught up: a missing stamp means it was not created. v31k23 (ninth Codex audit #3): was
+// 90 s; Atlassian gives no lag guarantee, so wait 15 minutes - only lines whose answer was LOST ever wait this long.
+const STAMP_SETTLE_MS = 15 * 60 * 1000;
 const HL_PROP = 'heavy-lifter';
 const itemsKey = (rand, n) => `plan:${rand}:items:${n}`;
 const NOT_A_FIELD = new Set(['summary', 'project', 'issuetype', 'reporter']);
@@ -4723,15 +5189,15 @@ async function createReceipt(plan, rand) {
   }
   const retry = (plan.retry || []).length, inflight = (plan.inflight || []).length;
   const why = Object.entries(plan.refuseReasons || {}).map(([k, n]) => `${n} ${REFUSE_WORDS[k] || k}`).join('; ');
-  let line = plan.settling ? `Checking what Jira already made from the last step (its search lags right after creating) - nothing is created twice. Ask me to continue in a minute. ` : '';
+  let line = plan.settling ? `Checking what Jira already made from the last step (its search lags right after creating). Ask me to continue in a minute. ` : '';
   line += `Verified in Jira just now: ${exist} of ${plan.toCreate} new work items exist${plan.keysFirst ? ` (${plan.keysFirst}${plan.keysLast && plan.keysLast !== plan.keysFirst ? ` ... ${plan.keysLast}` : ''})` : ''}.`;
   if (ids.length > exist) line += ` ${ids.length - exist} that Jira reported creating could not be read back just now - ask for the status in a moment to re-check.`;
   if ((plan.dupSkip || []).length) line += ` ${plan.dupSkip.length} already existed, so I did not create them again (${(plan.dupNames || []).slice(0, 5).join('; ')}).`;
   if ((plan.refused || []).length) line += ` Jira refused ${(plan.refused || []).length} (${why}): line(s) ${(plan.refused || []).slice(0, 10).map((n) => Number(n) + 1).join(', ')}.${(plan.badFields || []).length ? ` Fields Jira objected to: ${plan.badFields.slice(0, 8).join(', ')}.` : ''}`;
-  if (retry || inflight) line += ` ${retry + inflight} hit a temporary Jira error and will be tried again on "continue" (never created twice).`;
+  if (retry || inflight) line += ` ${retry + inflight} hit a temporary Jira error and will be tried again on "continue" (each is first looked up by the job's stamp, so it is not created again while Jira's search shows it).`;
   if (plan.copyAtt) { const left = attPending(plan); line += ` Attachments: ${plan.attCopied || 0} of ${plan.attTotal || 0} on the copies (copied, or a file with the same name was already there)${plan.attFailed ? `, ${plan.attFailed} Jira would not copy` : ''}${left ? `, ${left} still to copy (continue)` : ''}.`; }
   if (plan.total - plan.pos > 0) line += ` ${plan.total - plan.pos} not started yet.`;
-  if (plan.hiccup) line += ' Jira did not answer as expected on this step; nothing was created twice - say continue to try again.';
+  if (plan.hiccup) line += ' Jira did not answer as expected on this step - say continue to try again (lines whose answer was lost are first looked up by the job\'s stamp).';
   const finished = plan.pos >= plan.total && retry === 0 && inflight === 0 && exist === ids.length && !plan.hiccup && attPending(plan) === 0;
   return { receipt: line, finished, created: exist, refusedByJira: (plan.refused || []).length, skippedDuplicates: (plan.dupSkip || []).length, retryPending: retry + inflight, notStarted: plan.total - plan.pos };
 }
@@ -4777,6 +5243,34 @@ async function copyAttachments(plan, startedAt) {
     }
     plan.attDone[n] = [...done];
   }
+}
+
+/** A create call that died mid-batch: ask Jira which of its lines it already made (by the job's stamp); the rest go to
+ *  "retry" (not created). Measured live 2026-12-11: a search ~1 s after a bulk create did NOT list the new items yet (index
+ *  lag); by key they were there, stamps intact. So a missing stamp only means "not created" once the batch is old enough
+ *  for Jira's search to have caught up. Until then: look again a few times, and if still unsure, plan.settling = true -
+ *  never re-create. (v31k21: shared by the create runner and by undo planning.) */
+async function settleCreateInflight(plan, rand, startedAt) {
+  if (!(plan.inflight || []).length) { plan.settling = false; return; }
+  const since = plan.inflightAt || plan.firstAppliedAt || 0;
+  let found = await findStamped(rand, plan.project, plan.inflight, since, startedAt + 8000);
+  for (let i = 0; i < 3 && found.complete && found.hits.size < plan.inflight.length && Date.now() - since < STAMP_SETTLE_MS; i++) {
+    await new Promise((r) => setTimeout(r, LAG_WAIT_MS));
+    found = await findStamped(rand, plan.project, plan.inflight, since, startedAt + 8000);
+  }
+  const hits = found.hits;
+  if (!found.complete || (hits.size < plan.inflight.length && Date.now() - since < STAMP_SETTLE_MS)) {
+    plan.settling = true; // the receipt says: checking what Jira already made; continue in a minute
+    return;
+  }
+  plan.settling = false;
+  plan.newlyChanged = [...(plan.newlyChanged || []), ...[...hits.values()].map((h) => h.id)];
+  plan.done = (plan.done || 0) + hits.size;
+  for (const h of hits.values()) { plan.keysFirst ||= h.key; plan.keysLast = h.key; }
+  for (const [n, h] of hits) if (plan.copyAtt && plan.copyAtt[n]) (plan.attTargets ||= {})[n] = String(h.id);
+  plan.retry = [...new Set([...(plan.retry || []), ...plan.inflight.filter((n) => !hits.has(Number(n)))])];
+  plan.inflight = [];
+  await flushChanged(rand, plan); await savePlan(rand, plan);
 }
 
 export async function bulkCreate(payload, context) {
@@ -4905,30 +5399,7 @@ export async function bulkCreate(payload, context) {
   await savePlan(rand, plan);
   try {
     // A call that died mid-batch: ask Jira which of those lines it already made (by the stamp), retry only the rest.
-    if ((plan.inflight || []).length) {
-      // Measured live 2026-12-11: a search ~1 s after a bulk create did NOT list the new items yet (index lag); by key
-      // they were there, stamps intact. So a missing stamp only means "not created" once the batch is old enough for
-      // Jira's search to have caught up. Until then: look again a few times, and if still unsure, wait - never re-create.
-      const since = plan.inflightAt || plan.firstAppliedAt || 0;
-      let found = await findStamped(rand, plan.project, plan.inflight, since, startedAt + 8000);
-      for (let i = 0; i < 3 && found.complete && found.hits.size < plan.inflight.length && Date.now() - since < STAMP_SETTLE_MS; i++) {
-        await new Promise((r) => setTimeout(r, LAG_WAIT_MS));
-        found = await findStamped(rand, plan.project, plan.inflight, since, startedAt + 8000);
-      }
-      const hits = found.hits;
-      if (!found.complete || (hits.size < plan.inflight.length && Date.now() - since < STAMP_SETTLE_MS)) {
-        plan.settling = true; // the receipt says: checking what Jira already made; continue in a minute
-      } else {
-      plan.settling = false;
-      plan.newlyChanged = [...(plan.newlyChanged || []), ...[...hits.values()].map((h) => h.id)];
-      plan.done = (plan.done || 0) + hits.size;
-      for (const h of hits.values()) { plan.keysFirst ||= h.key; plan.keysLast = h.key; }
-      for (const [n, h] of hits) if (plan.copyAtt && plan.copyAtt[n]) (plan.attTargets ||= {})[n] = String(h.id);
-      plan.retry = [...new Set([...(plan.retry || []), ...plan.inflight.filter((n) => !hits.has(Number(n)))])];
-      plan.inflight = [];
-      await flushChanged(rand, plan); await savePlan(rand, plan);
-      }
-    }
+    if ((plan.inflight || []).length) await settleCreateInflight(plan, rand, startedAt);
     if (!plan.settling) {
     const meta = await createMeta(plan.project, plan.typeId);
     if (!meta) throw new Error('create screen unavailable');

@@ -42,6 +42,7 @@ export const kvs = {
     return b;
   },
   async get(k) {
+    if (typeof globalThis.__kvsGetFail === 'function' ? globalThis.__kvsGetFail(k) : (globalThis.__kvsGetFail && globalThis.__kvsGetFail === k)) throw new Error('injected storage read failure'); // AK10; AK51: a function picks which reads fail
     const v = store().has(k) ? JSON.parse(store().get(k)) : undefined;
     const g = globalThis.__kvsGate; // AK3: pause one read of a key (the value is read BEFORE the pause)
     if (g && !g.used && k === g.key) { g.used = true; await g.wait; }
@@ -235,7 +236,7 @@ function makeJira(opts = {}) {
     if (wl && opts.method === 'POST') {
       const it = byRef(wl[1]); if (refuse.has(it.key)) return no(403);
       if ((cfg.noTimeTracking || new Set()).has(it.key)) return no(400, 'Time Tracking is disabled');
-      const b = JSON.parse(opts.body); const w = { id: String(++log.wseq || (log.wseq = 1)), author: { accountId: cfg.actor || 'user-1' }, started: b.started, timeSpentSeconds: 7200 };
+      const b = JSON.parse(opts.body); const w = { id: String(++log.wseq || (log.wseq = 1)), author: { accountId: cfg.actor || 'user-1' }, started: b.started, timeSpentSeconds: 7200, created: Date.now() };
       (it.worklogs ||= []).push(w);
       if ((cfg.worklogLost || new Set()).has(it.key)) { cfg.worklogLost.delete(it.key); return no(502, 'gateway'); } // saved, answer lost
       return { ok: true, status: 201, json: async () => w, text: async () => '' };
@@ -297,8 +298,13 @@ function makeJira(opts = {}) {
     const cmk = p.match(/^\/rest\/api\/3\/issue\/([A-Z]+-\d+)\/comment\?orderBy=-created/);
     if (cmk) { const it = byRef(cmk[1]); return ok({ comments: it.comments.slice().reverse().slice(0, 10).map((x) => ({ created: '2026-12-04', author: { displayName: 'Sam' }, body: x.body })) }); }
     const cml = p.match(/^\/rest\/api\/3\/issue\/(\d+)\/comment\?/);
-    if (cml) { const it = byRef(cml[1]); return ok({ comments: it.comments.slice().reverse().map((x) => ({ id: x.id, author: { accountId: x.author || 'user-1' }, body: x.body, created: x.created })) }); }
+    if (cml) { // v31k25: pages like Jira does (startAt / maxResults / total), newest first
+      const it = byRef(cml[1]); const qs = new URLSearchParams(p.split('?')[1] || ''); const sa = Number(qs.get('startAt') || 0), mr = Number(qs.get('maxResults') || 50);
+      const all = it.comments.slice().reverse();
+      return ok({ startAt: sa, maxResults: mr, total: all.length, comments: all.slice(sa, sa + mr).map((x) => ({ id: x.id, author: { accountId: x.author || 'user-1' }, body: x.body, created: x.created, ...(/expand=properties/.test(p) ? { properties: x.properties || [] } : {}) })) });
+    }
     const cmd = p.match(/^\/rest\/api\/3\/issue\/(\d+)\/comment\/(\d+)$/);
+    if (cmd && (opts.method || 'GET') === 'GET') { const it = byRef(cmd[1]); const x = it.comments.find((c) => c.id === cmd[2]); return x ? ok({ id: x.id, author: { accountId: x.author || 'user-1' }, body: x.body, created: x.created }) : no(404); } // v31k31: read one comment
     if (cmd && opts.method === 'DELETE') { const it = byRef(cmd[1]); const n = it.comments.length; it.comments = it.comments.filter((x) => x.id !== cmd[2]); return n === it.comments.length ? no(404) : ok204; }
     const cm = p.match(/^\/rest\/api\/3\/issue\/(\d+)\/comment$/);
     if (cm && opts.method === 'POST') {
@@ -307,7 +313,8 @@ function makeJira(opts = {}) {
       // cfg.fail[key] = list of failures to play, one per call: '429' (nothing saved), 'lost' (saved, answer lost).
       const f = ((cfg.fail || {})[it.key] || []).shift();
       if (f === '429') return no(429, 'rate');
-      const cobj = () => ({ id: String(++log.cseq || (log.cseq = 1)), body: JSON.parse(opts.body).body, created: Date.now(), author: cfg.actor || 'user-1' });
+      if (f === 'drop') return no(502, 'gateway'); // v31k24: Jira did NOT save it, and answered with a 5xx
+      const cobj = () => ({ id: String(++log.cseq || (log.cseq = 1)), body: JSON.parse(opts.body).body, created: Date.now(), author: cfg.actor || 'user-1', properties: JSON.parse(opts.body).properties || [] });
       if (f === 'lost') { it.comments.push(cobj()); throw new Error('socket hang up'); }
       it.comments.push(cobj()); return { ok: true, status: 201, json: async () => ({}), text: async () => '{}' };
     }
@@ -527,7 +534,9 @@ function makeJira(opts = {}) {
       log.tasks[taskId] = task;
       return ok({ taskId });
     }
-    if (q) { const t = log.tasks[q[1]]; if (t.pending && (t.polls = (t.polls || 0) + 1) >= 2) { t.pending(); delete t.pending; } return ok({ status: t.status, progressPercent: t.progressPercent, processedAccessibleIssues: t.processed || [], failedAccessibleIssues: t.failed || {}, invalidOrInaccessibleIssueCount: 0 }); }
+    if (q && cfg.queue429 && cfg.queue429.has(q[1])) { cfg.queue429.delete(q[1]); return no(429, 'rate limited'); } // v31k15: one progress check fails
+    if (q && log.tasks[q[1]] && log.tasks[q[1]].noList) { const t = log.tasks[q[1]]; return ok({ status: t.status, progressPercent: t.progressPercent }); } // v31k16: live task 158136's answer
+    if (q) { const t = log.tasks[q[1]]; if (t.pending && (t.polls = (t.polls || 0) + 1) >= 2) { t.pending(); delete t.pending; } return ok({ status: t.status, progressPercent: t.progressPercent, processedAccessibleIssues: t.processed || [], failedAccessibleIssues: t.failed || {}, invalidOrInaccessibleIssueCount: 0, ...(cfg.queueUpdated ? { updated: cfg.queueUpdated } : {}) }); } // AK19: Jira's epoch-ms "updated"
     // ---- v10: agile (boards / sprints), versions, service desk (shapes from Atlassian's OpenAPI files + live runs 2026-12-11) ----
     const ag = p.match(/^\/rest\/agile\/1\.0\/(.*)$/);
     if (ag) {
@@ -599,7 +608,21 @@ function makeJira(opts = {}) {
     return { ok: false, status: 404, json: async () => ({}), text: async () => 'not mocked: ' + p };
   }
   function finish(task) {
+    // cfg.bulkPartialNoList (live 2026-12-14, Jira task 158136): the task changes the first 73% of its items, then ends FAILED
+    // and its answer carries NO item lists at all (only status and progress).
+    if (cfg.bulkPartialNoList) {
+      cfg.bulkPartialNoList = false;
+      const all = task.ids; task.ids = all.slice(0, Math.floor(all.length * 0.73)); finish(task); task.ids = all;
+      delete task.processed; delete task.failed; task.noList = true; task.status = 'FAILED'; task.progressPercent = 73; return;
+    }
     task.processed = []; task.failed = {};
+    // cfg.bulkGenericFail (live 2026-12-14, task 158135): Jira fails a whole task with its generic internal error for every
+    // item, changing none of them. A count fails that many tasks; 'always' fails every one.
+    if (cfg.bulkGenericFail === 'always' || cfg.bulkGenericFail > 0) {
+      if (cfg.bulkGenericFail !== 'always') cfg.bulkGenericFail--;
+      for (const id of task.ids) task.failed[String(id)] = ['Error while performing bulk operation on issues. Please refer to Jira logs for more details.'];
+      task.status = 'FAILED'; task.progressPercent = 100; return;
+    }
     for (const id of task.ids) {
       const issue = issues.find((i) => i.id === String(id));
       if (refuse.has(issue.key)) { task.failed[issue.id] = ['not allowed']; continue; }
@@ -715,6 +738,77 @@ async function runBulkSuite(modulePath) {
   check('B3 status after Jira finishes: 697 labeled, the 3 Jira refused are reported, finished, status done',
     labeled === 697 && st.refusedByJira === 3 && st.finished === true && st.status === 'done', JSON.stringify(st).slice(0, 240));
   check('B3b zero calls made as the app', s.jira.log.appCalls === 0, `appCalls=${s.jira.log.appCalls}`);
+
+  // B12 (live clean run 2026-12-14, Jira task 158135) a bulk task that FAILS with Jira's generic internal error is not a
+  // refusal: its items are tried again and get done; only the 3 items Jira really refuses are reported as not allowed.
+  s = await bulkScenario(modulePath, { n: 700, bulk: 'running' });
+  s.jira.cfg.bulkGenericFail = 1;
+  for (const t of Object.values(s.jira.log.tasks)) s.jira.finish(t);
+  let b12 = await s.h.jobStatus({ planId: s.plan.planId });
+  const b12First = b12;
+  s.jira.cfg.bulk = 'ok';
+  for (let i = 0; i < 10 && b12 && !b12.finished; i++) b12 = await s.h.bulkAddLabel({ planId: s.plan.planId, dryRun: 'false' }, s.ctx);
+  const b12Labeled = s.jira.issues.filter((i) => i.labels.has('x')).length;
+  check('B12 a Jira task failing with its own internal error is retried, never "not allowed": 697 labeled, only the 3 real refusals reported',
+    (b12First.refusedByJira || 0) === 0 && b12Labeled === 697 && b12 && b12.finished === true && (b12.refusedByJira || 0) === 3, S({ b12First, b12, b12Labeled }));
+
+  // B12b Jira's bulk engine fails EVERY task with that error: the job still ends (no endless retry), every editable item
+  // is done by the item-by-item engine, and no item is called "not allowed" because of Jira's internal error.
+  s = await bulkScenario(modulePath, { n: 700, bulk: 'running' });
+  s.jira.cfg.bulkGenericFail = 'always';
+  for (const t of Object.values(s.jira.log.tasks)) s.jira.finish(t);
+  s.jira.cfg.bulk = 'ok';
+  let b12b = await s.h.jobStatus({ planId: s.plan.planId });
+  for (let i = 0; i < 30 && b12b && !b12b.finished; i++) b12b = await s.h.bulkAddLabel({ planId: s.plan.planId, dryRun: 'false' }, s.ctx);
+  const b12bLabeled = s.jira.issues.filter((i) => i.labels.has('x')).length;
+  // An item Jira's bulk engine failed on is never handed to bulk again: the item-by-item editor does it.
+  const b12bSent = {};
+  for (const t of Object.values(s.jira.log.tasks)) for (const id of t.ids || t.sentIds || []) b12bSent[id] = (b12bSent[id] || 0) + 1;
+  const b12bResent = Object.values(b12bSent).filter((n) => n > 1).length;
+  check('B12b every Jira task failing: the job still finishes, all 697 editable items labelled, only the 3 real refusals called not allowed, no item sent to bulk twice',
+    b12b && b12b.finished === true && b12bLabeled === 697 && !/(\d{2,}) you are not allowed/.test(b12b.receipt || '') && b12bResent === 0, S({ b12b, b12bLabeled, b12bResent }));
+
+  // B13 (Codex review 2026-12-14): Jira's progress check for a FINISHED task fails once (429). That task's items are not
+  // recorded yet, so undo must wait for it - never freeze an item list without them. Once the check works, the undo covers
+  // every item Jira really changed.
+  s = await bulkScenario(modulePath, { n: 2500, bulk: 'running' });
+  for (const t of Object.values(s.jira.log.tasks)) s.jira.finish(t);
+  s.jira.cfg.queue429 = new Set([Object.keys(s.jira.log.tasks)[0]]);
+  const b13a = await s.h.planUndoJob({ fromPlanId: s.plan.planId }, s.ctx);
+  const b13Labeled = s.jira.issues.filter((i) => i.labels.has('x')).length;
+  const b13b = await s.h.planUndoJob({ fromPlanId: s.plan.planId }, s.ctx);
+  check('B13 a failed progress check on a finished task makes undo WAIT; once checked, the undo covers every labelled item',
+    /still working/.test(b13a.ask || '') && !b13a.planId && b13b && new RegExp(`on ${b13Labeled} items`).test(b13b.plan || ''), S({ b13a, b13b, b13Labeled }));
+  // B14: that undo ran to the end, then a task of the job turns out unresolved (a job planned before this fix): "undo that"
+  // again must give a fresh undo plan (items already back are only counted), never "already undone".
+  {
+    let r = await s.h.runPlan({ planId: b13b.planId, whatWillHappen: b13b.card }, s.ctx);
+    for (let i = 0; i < 20 && r && r.finished === false && !r.__threw; i++) r = await s.h.continuePlan({ planId: b13b.planId }, s.ctx);
+    const k = 'plan:' + s.plan.planId.split('.')[0];
+    const st = JSON.parse(globalThis.__kvsStore.get(k));
+    if (st.tasks && st.tasks[0]) { st.tasks[0].status = 'UNKNOWN(429)'; globalThis.__kvsStore.set(k, JSON.stringify(st)); }
+    const b14 = await s.h.planUndoJob({ fromPlanId: s.plan.planId }, s.ctx);
+    check('B14 a finished undo whose job still has an unresolved Jira task is not "already undone": a fresh undo plan is made',
+      r && r.finished === true && !!(st.tasks && st.tasks[0]) && !b14.cannotUndo && !!b14.planId, S({ r, b14, tasks: !!st.tasks }));
+  }
+
+  // B15 (live 2026-12-14, Jira task 158136): a bulk task changes 73% of its items, then ends FAILED with no item lists.
+  // The job still finishes, and "undo that" puts back EVERY label - none of that task's items is missed.
+  {
+    const s15 = await bulkScenario(modulePath, { n: 2500, bulk: 'running' });
+    s15.jira.cfg.bulkPartialNoList = true;
+    for (const t of Object.values(s15.jira.log.tasks)) s15.jira.finish(t);
+    s15.jira.cfg.bulk = 'ok';
+    let f = await s15.h.jobStatus({ planId: s15.plan.planId });
+    for (let i = 0; i < 30 && f && !f.finished; i++) f = await s15.h.bulkAddLabel({ planId: s15.plan.planId, dryRun: 'false' }, s15.ctx);
+    const on = s15.jira.issues.filter((i) => i.labels.has('x')).length;
+    const u = await s15.h.planUndoJob({ fromPlanId: s15.plan.planId }, s15.ctx);
+    let r = u.planId ? await s15.h.runPlan({ planId: u.planId, whatWillHappen: u.card }, s15.ctx) : null;
+    for (let i = 0; i < 40 && r && r.finished === false && !r.__threw; i++) r = await s15.h.continuePlan({ planId: u.planId }, s15.ctx);
+    const left = s15.jira.issues.filter((i) => i.labels.has('x')).length;
+    check('B15 a bulk task that ends FAILED part-way with no item lists: the job finishes and undo puts back every label (0 left)',
+      f && f.finished === true && on > 2000 && r && r.finished === true && left === 0, S({ f: f && f.finished, on, u: u.plan || u, r, left }));
+  }
 
   // B4/B5: Jira will not take a bulk task -> fall back to chunked single edits (still as the user).
   for (const [code, why] of [['403', 'no-bulk-permission'], ['429', 'bulk-slots-busy']]) {
@@ -1347,6 +1441,14 @@ async function runBreak2Suite(modulePath) {
   ({ up, ur } = await undo(e, plan.planId));
   const left6 = e.jira.issues.reduce((a, i) => a + i.comments.length, 0);
   check('W6 a comment with a Windows line break is removed by undo (4 of 4)', left6 === 0 && ur.undone === 4, `left=${left6} ur=${S(ur)}`);
+  // W6b v31k29b: the same, for a job started before comment stamps (undo matches by text there, so the line-break rule is what saves it)
+  e = await v7Env(modulePath, { n: 5 });
+  plan = await e.h.bulkComment({ jql: 'project = FAC', text: 'Line one\r\nLine two' }, e.ctx);
+  await e.h.bulkComment({ planId: plan.planId, dryRun: 'false' }, e.ctx);
+  { const k = 'plan:' + plan.planId.split('.')[0]; const st = JSON.parse(globalThis.__kvsStore.get(k)); delete st.commentStamp; globalThis.__kvsStore.set(k, JSON.stringify(st)); }
+  ({ up, ur } = await undo(e, plan.planId));
+  const left6b = e.jira.issues.reduce((a, i) => a + i.comments.length, 0);
+  check('W6b an unstamped (older) comment job with a Windows line break is removed by undo (4 of 4)', left6b === 0 && ur.undone === 4, `left=${left6b} ur=${S(ur)}`);
 
   // W7 (S8) the same job cannot be undone twice; a shown-but-unconfirmed undo plan does not block a fresh one.
   e = await v7Env(modulePath, { n: 30 });
@@ -1388,6 +1490,22 @@ async function runBreak2Suite(modulePath) {
   e.jira.cfg.actor = undefined;
   ({ up, ur } = await undo(e, plan.planId));
   const w9cAgain = await e.h.undoJobAction({ fromPlanId: plan.planId });
+  // W9d (Codex second pass) an undo that stopped part-way and whose key is gone (closed chat, reloaded jobs page): asking
+  // to undo the job again starts a fresh undo that finishes the job - items the first undo already put back are only
+  // counted, the rest are put back, and nothing is left with the job's value.
+  {
+    const e9 = await v7Env(modulePath, { n: 10 });
+    const j9 = await priJob(e9);
+    const first = await e9.h.undoJobAction({ fromPlanId: j9.planId });
+    await e9.h.undoJobAction({ planId: first.planId, dryRun: 'false' });
+    const k9 = 'plan:' + first.planId.split('.')[0];
+    const s9 = JSON.parse(globalThis.__kvsStore.get(k9)); s9.pos = Math.floor(s9.total / 2); s9.status = 'partial'; s9.leaseUntil = 0; globalThis.__kvsStore.set(k9, JSON.stringify(s9));
+    const again9 = await e9.h.undoJobAction({ fromPlanId: j9.planId });
+    let r9 = again9 && again9.planId ? await e9.h.undoJobAction({ planId: again9.planId, dryRun: 'false' }) : null;
+    for (let i = 0; i < 5 && r9 && !r9.finished; i++) r9 = await e9.h.undoJobAction({ planId: again9.planId, dryRun: 'false' });
+    const low9 = e9.jira.issues.filter((i) => i.priority === 'Low').length;
+    check('W9d an undo that stopped part-way (its key gone) is carried on by a fresh undo, never "in progress" forever', !!(again9 && again9.planId) && !again9.undoInProgress && r9 && r9.finished === true && low9 === 0 && (r9.undone || 0) > 0, S({ again9, r9, low9 }));
+  }
   check('W9c undoing a job someone else ran restores nothing, says who can undo it, and is never "already undone"', ur.undone === 0 && ur.notChangedByJob > 0 && /the person who ran it can undo it/.test(ur.receipt || '') && /could not be put back/.test(ur.next || '') && !/already undone/.test(JSON.stringify(w9cAgain)), `ur=${S(ur)} again=${S(w9cAgain)}`);
 
   // W10 (S12) the archive call dies after taking a batch: "continue" archives it, nothing is stuck.
@@ -1549,7 +1667,7 @@ async function runCreateSuite(modulePath) {
   const r4b = await e.h.bulkCreate({ planId: plan.planId, dryRun: 'false' }, e.ctx);
   const after4b = created(e).length;
   for (const it of e.jira.issues) delete it.hiddenUntil; // search catches up
-  { const k = 'plan:' + plan.planId.split('.')[0]; const st = JSON.parse(globalThis.__kvsStore.get(k)); st.inflightAt = Date.now() - 120000; st.leaseUntil = 0; globalThis.__kvsStore.set(k, JSON.stringify(st)); { const L = 'lock:' + plan.planId.split('.')[0]; if (globalThis.__kvsStore.has(L)) globalThis.__kvsStore.set(L, JSON.stringify(Date.now() - 1)); } }
+  { const k = 'plan:' + plan.planId.split('.')[0]; const st = JSON.parse(globalThis.__kvsStore.get(k)); st.inflightAt = Date.now() - 20 * 60000; st.leaseUntil = 0; globalThis.__kvsStore.set(k, JSON.stringify(st)); { const L = 'lock:' + plan.planId.split('.')[0]; if (globalThis.__kvsStore.has(L)) globalThis.__kvsStore.set(L, JSON.stringify(Date.now() - 1)); } }
   r = await run(e, plan);
   c = created(e);
   check('C4b search lags after the crash: continue waits and says so (no re-create, still 50); later finishes with exactly 70, none twice', after4b === 50 && /Checking what Jira already made/.test(r4b.receipt || '') && r4b.finished === false && c.length === 70 && new Set(c.map((i) => i.summary)).size === 70 && r.finished === true, `after=${after4b} r4b=${S(r4b)} n=${c.length}`);
@@ -1901,6 +2019,39 @@ async function runReview4Suite(modulePath) {
     const c2 = await e.h.continuePlan({ planId: plan.planId }, e.ctx);
     const u = await e.h.planUndoJob({ fromPlanId: plan.planId }, e.ctx);
     check('RL6 refused create stays refused; continue does not take the colleague\'s "3.0"; undo has nothing to remove', r.refused === true && c2.refused === true && c2.finished === false && !e.jira.log.versions.find((v) => v.id === '99').gone && /has not finished/.test(u.cannotUndo || '') && e.jira.issues[0].fixVersions.join() === '3.0', `${S(r)} / ${S(c2)} / ${S(u)}`);
+  }
+
+  // UX1 (live 2026-12-14, one-atlas-eiso): "continue" in the chat after "undo that" ran the ORIGINAL label job forward again
+  // and re-applied labels the undo had just removed. A job whose undo has started never runs forward again.
+  {
+    const e = await v7Env(modulePath, { n: 5 });
+    const a = await e.h.planAddLabel({ jql: 'project = FAC', label: 'ux1' }, e.ctx);
+    await go(e, a);
+    const k = 'plan:' + a.planId.split('.')[0];
+    const st = JSON.parse(globalThis.__kvsStore.get(k)); st.status = 'partial'; globalThis.__kvsStore.set(k, JSON.stringify(st)); // stopped part-way, like the live job
+    const u = await e.h.planUndoJob({ fromPlanId: a.planId }, e.ctx);
+    await go(e, u);
+    const back = e.jira.issues.filter((i) => i.labels.has('ux1')).length;
+    const c = await e.h.continuePlan({ planId: a.planId }, e.ctx);
+    const r = await e.h.runPlan({ planId: a.planId, whatWillHappen: a.card }, e.ctx);
+    const after = e.jira.issues.filter((i) => i.labels.has('ux1')).length;
+    check('UX1 after its undo started, a job never runs forward again: continue and run-plan are refused, the undone labels stay off',
+      back === 0 && after === 0 && /has been undone/.test(c.blocked || '') && /has been undone/.test(r.blocked || ''), `back=${back} after=${after} c=${S(c)} r=${S(r)}`);
+  }
+  // UX2 an undo that was only SHOWN (never accepted) does not close the job: it can still be carried on.
+  {
+    const e = await v7Env(modulePath, { n: 5 });
+    const a = await e.h.planAddLabel({ jql: 'project = FAC', label: 'ux2' }, e.ctx);
+    await go(e, a);
+    const ux2Before = e.jira.issues.filter((i) => i.labels.has('ux2')).length; // the mock refuses one item: what the job could label
+    const k = 'plan:' + a.planId.split('.')[0];
+    const st = JSON.parse(globalThis.__kvsStore.get(k)); st.status = 'partial'; globalThis.__kvsStore.set(k, JSON.stringify(st));
+    e.jira.issues[0].labels.delete('ux2'); e.jira.issues[0].indexed && e.jira.issues[0].indexed.delete('ux2');
+    const u = await e.h.planUndoJob({ fromPlanId: a.planId }, e.ctx);
+    const c = await e.h.continuePlan({ planId: a.planId }, e.ctx);
+    const on = e.jira.issues.filter((i) => i.labels.has('ux2')).length;
+    check('UX2 an undo shown but never accepted does not close the job: continue still runs it and puts the removed label back',
+      !!u.planId && !c.blocked && (c.editedThisCall || 0) >= 1 && on === ux2Before && ux2Before >= 4, `u=${S(u)} c=${S(c)} on=${on} before=${ux2Before}`);
   }
 
   // SJ7 (F4) complete to the backlog: the receipt is counted by Jira (no item list); moving >1000 to a sprint is refused up front.
@@ -2513,6 +2664,888 @@ async function runAttackFixSuite(modulePath) {
   const b8 = await modB.__test.takeLock(lp8.planId, p8);
   await e.h.__test.dropLock(lp8.planId);
   check('AK8 a lock re-taken by another call after expiry is not deleted by its old owner', a8 === true && b8 === true && globalThis.__kvsStore.has('lock:' + r8), S({ a8, b8, has: globalThis.__kvsStore.has('lock:' + r8) }));
+
+  // AK9 (v31k17, third review) E reads a crashed call's lock and pauses; storage drops that lock and D takes the job's
+  // FIRST lock key fresh; then E carries on and steps over. Exactly one of D and E may hold the job.
+  e = await v7Env(modulePath, { n: 2 });
+  const lp9 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'w' }, e.ctx);
+  const r9 = lp9.planId.split('.')[0];
+  const p9 = JSON.parse(globalThis.__kvsStore.get('plan:' + r9));
+  globalThis.__kvsStore.set('lock:' + r9, JSON.stringify(Date.now() - 1000)); // left by a crashed call
+  let rel9; const w9 = new Promise((res) => { rel9 = res; });
+  globalThis.__kvsGate = { key: 'lock:' + r9, wait: w9, used: false };       // E reads the crashed lock, then pauses
+  const pE = e.h.__test.takeLock(lp9.planId, p9);
+  await new Promise((res) => setTimeout(res, 5));
+  globalThis.__kvsStore.delete('lock:' + r9);                                // storage drops the crashed lock
+  const modD = await import(pathToFileURL(modulePath).href + '?t=' + Math.random());
+  const d9 = await modD.__test.takeLock(lp9.planId, p9);                     // D takes the first key fresh
+  rel9();
+  const e9 = await pE;
+  globalThis.__kvsGate = null;
+  check('AK9 a caller that paused on a crashed lock while another took the job fresh does not also get it', (d9 === true) !== (e9 === true), S({ d9, e9, keys: [...globalThis.__kvsStore.keys()].filter((k) => k.startsWith('lock:')) }));
+
+  // ---- AK10-AK18: the third Codex audit of 2026-12-14 (research/codex-audit3-full-20261214.md), its probes ported ----
+  const readP = (p) => JSON.parse(globalThis.__kvsStore.get('plan:' + p.split('.')[0]));
+  // v31k24: a comment job started before v31k24 has no stamp and keeps the text-and-time rule; AK32/38/40/41 test that rule.
+  const legacy = (p) => { const k = 'plan:' + p.planId.split('.')[0]; const st = JSON.parse(globalThis.__kvsStore.get(k)); delete st.commentStamp; globalThis.__kvsStore.set(k, JSON.stringify(st)); };
+  const cbody = (t) => JSON.stringify({ body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: t }] }] } });
+  const labelN = (env, l) => env.jira.issues.filter((x) => x.labels.has(l)).length;
+  const editL = (env, ref, l, op = 'add') => env.jira.request('/rest/api/3/issue/' + ref, { method: 'PUT', body: JSON.stringify({ update: { labels: [{ [op]: l }] } }) }, 'user');
+  const tick = () => new Promise((res) => setTimeout(res, 10));
+
+  // AK10 (#5) A holds slot 1 (slot 0 was a crashed lock, since dropped); B takes slot 0 fresh but cannot READ slot 1:
+  // B must step back, not assume nobody holds it.
+  e = await v7Env(modulePath, { n: 2 });
+  const lp10 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'l10' }, e.ctx);
+  const r10 = lp10.planId.split('.')[0]; const s10 = readP(lp10.planId);
+  globalThis.__kvsStore.set('lock:' + r10, JSON.stringify(Date.now() - 1000));
+  const a10 = await e.h.__test.takeLock(lp10.planId, s10);
+  globalThis.__kvsStore.delete('lock:' + r10);
+  const mod10 = await import(pathToFileURL(modulePath).href + '?t=' + Math.random());
+  globalThis.__kvsGetFail = 'lock:' + r10 + ':1';
+  const b10 = await mod10.__test.takeLock(lp10.planId, s10);
+  globalThis.__kvsGetFail = null;
+  check('AK10 a lock slot that cannot be read counts as held: the second caller steps back', a10 === true && b10 === false, S({ a10, b10 }));
+
+  // AK11 (#9) six crashed calls left six expired lock keys (Forge may keep them up to 48 h): the job can still be taken.
+  e = await v7Env(modulePath, { n: 2 });
+  const lp11 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'l11' }, e.ctx);
+  const r11 = lp11.planId.split('.')[0];
+  for (let i = 0; i < 6; i++) globalThis.__kvsStore.set('lock:' + r11 + (i ? ':' + i : ''), JSON.stringify((Date.now() - 3600000) + '|crashed' + i));
+  const t11 = await e.h.__test.takeLock(lp11.planId, readP(lp11.planId));
+  check('AK11 six expired lock keys left by crashed calls do not lock the job out', t11 === true, S({ t11 }));
+
+  // AK12 (#2) undo ran (1 item left: changed later); a NEW undo is only shown; "continue" on the job must still be refused.
+  e = await v7Env(modulePath, { n: 5 });
+  const p12 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'l12' }, e.ctx); await go(e, p12);
+  await editL(e, 'FAC-1', 'unrelated');
+  const u12 = await e.h.planUndoJob({ fromPlanId: p12.planId }, e.ctx); await go(e, u12);
+  const left12 = labelN(e, 'l12'); await e.h.jobStatus({ planId: p12.planId }, e.ctx);
+  const n12 = await e.h.planUndoJob({ fromPlanId: p12.planId }, e.ctx);
+  const c12 = await e.h.continuePlan({ planId: p12.planId }, e.ctx);
+  check('AK12 a second undo that is only shown does not reopen an undone job: continue refused, no label comes back', /has been undone/.test((c12 && c12.blocked) || '') && labelN(e, 'l12') === left12, S({ n12: n12 && (n12.planId || n12.cannotUndo || n12.ask), c12, left12, now: labelN(e, 'l12') }));
+
+  // AK13 (#3) "continue" read the job's undo as only shown, paused; the undo then ran to the end; continue resumes.
+  e = await v7Env(modulePath, { n: 5 });
+  const p13 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'l13' }, e.ctx); await go(e, p13);
+  await editL(e, 'FAC-1', 'l13', 'remove'); await e.h.jobStatus({ planId: p13.planId }, e.ctx);
+  const u13 = await e.h.planUndoJob({ fromPlanId: p13.planId }, e.ctx);
+  let rel13; globalThis.__kvsGate = { key: 'plan:' + u13.planId.split('.')[0], used: false, wait: new Promise((res) => { rel13 = res; }) };
+  const pc13 = e.h.continuePlan({ planId: p13.planId }, e.ctx); await tick();
+  const gated13 = globalThis.__kvsGate.used;
+  const ur13 = await go(e, u13); const after13 = labelN(e, 'l13');
+  rel13(); const c13 = await pc13; globalThis.__kvsGate = null;
+  check('AK13 an undo that starts while "continue" is between its check and its run: no label comes back', gated13 && ur13 && ur13.finished === true && after13 === 0 && labelN(e, 'l13') === 0, S({ gated13, after13, now: labelN(e, 'l13'), c13: c13 && (c13.blocked || c13.note || c13.receipt) }));
+
+  // AK14 (#4) undo planner A read the job, paused; B planned AND finished an undo; A resumes: no new plan over B's.
+  e = await v7Env(modulePath, { n: 5 });
+  const p14 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'l14' }, e.ctx); await go(e, p14);
+  let rel14; globalThis.__kvsGate = { key: 'plan:' + p14.planId.split('.')[0], used: false, wait: new Promise((res) => { rel14 = res; }) };
+  const pa14 = e.h.planUndoJob({ fromPlanId: p14.planId }, e.ctx); await tick();
+  const b14 = await e.h.planUndoJob({ fromPlanId: p14.planId }, e.ctx); const rb14 = await go(e, b14);
+  rel14(); const a14 = await pa14; globalThis.__kvsGate = null;
+  const ptr14 = readP(p14.planId).undoPlanId;
+  check('AK14 a planner that read the job before another undo was made and finished makes no new plan over it', rb14 && rb14.finished === true && !(a14 && a14.planId) && ptr14 === b14.planId.split('.')[0] && labelN(e, 'l14') === 0, S({ a14, ptr14, b: b14.planId && b14.planId.split('.')[0] }));
+
+  // AK15 (#6; v31k20) every progress check of a 700-item Jira task fails. Undo WAITS while Jira may still report it (a day
+  // later too); after 14 days (Jira no longer keeps the task) undo covers every item the task changed - and leaves alone
+  // a label the user put on by hand 12 hours after the task (FAC-4, which the task itself was refused).
+  e = await bulkScenario(modulePath, { n: 700, bulk: 'running' });
+  for (const t of Object.values(e.jira.log.tasks)) e.jira.finish(t);
+  { const orig = e.jira.request; e.jira.request = (p, o, m) => (p.startsWith('/rest/api/3/bulk/queue/') ? Promise.resolve({ ok: false, status: 503, json: async () => ({}), text: async () => '' }) : orig(p, o, m)); }
+  const w15 = await e.h.planUndoJob({ fromPlanId: e.plan.planId }, e.ctx);
+  const since15 = readP(e.plan.planId).tasks[0].unknownSince; const fac4_15 = e.jira.issues.find((i) => i.key === 'FAC-4');
+  let d15, u15, ur15; { const realNow = Date.now; try {
+    Date.now = () => since15 + 12 * 3600000; e.jira.refuse.delete('FAC-4'); await editL(e, 'FAC-4', 'x');
+    Date.now = () => since15 + 25 * 3600000; d15 = await e.h.planUndoJob({ fromPlanId: e.plan.planId }, e.ctx);
+    Date.now = () => since15 + 15 * 24 * 3600000; u15 = await e.h.planUndoJob({ fromPlanId: e.plan.planId }, e.ctx); ur15 = u15 && u15.planId ? await go(e, u15) : null;
+  } finally { Date.now = realNow; } }
+  check('AK15 a task Jira never reports on: undo waits (also a day later); after 14 days it covers the task\'s items, and a hand edit 12 h later stays', /still working/.test((w15 && w15.ask) || '') && /still working/.test((d15 && d15.ask) || '') && u15 && u15.planId && ur15 && ur15.finished === true && labelN(e, 'x') === 1 && fac4_15.labels.has('x'), S({ d15: d15 && (d15.ask || d15.plan), u15: u15 && (u15.plan || u15.nothingToUndo), left: labelN(e, 'x'), fac4: fac4_15.labels.has('x') }));
+
+  // AK16 (#8) a Jira task finishes 20 minutes after the call that sent it, with no item list: undo still finds its changes.
+  e = await bulkScenario(modulePath, { n: 700, bulk: 'running' });
+  const last16 = readP(e.plan.planId).lastAppliedAt; let before16, ur16;
+  { const realNow = Date.now; Date.now = () => last16 + 20 * 60000; try { e.jira.cfg.bulkPartialNoList = true; for (const t of Object.values(e.jira.log.tasks)) e.jira.finish(t); before16 = labelN(e, 'x'); const u16 = await e.h.planUndoJob({ fromPlanId: e.plan.planId }, e.ctx); ur16 = u16 && u16.planId ? await go(e, u16) : u16; } finally { Date.now = realNow; } }
+  check('AK16 a task that finished long after its call: undo matches its changes (0 left)', before16 > 0 && ur16 && ur16.finished === true && labelN(e, 'x') === 0, S({ before16, left: labelN(e, 'x'), ur16: ur16 && (ur16.receipt || ur16.nothingToUndo) }));
+
+  // AK17 (#10) items recorded by a no-list task (ids) and then edited one by one (were keys): each item counted once.
+  e = await bulkScenario(modulePath, { n: 700, bulk: 'running' }); e.jira.cfg.bulkPartialNoList = true;
+  for (const t of Object.values(e.jira.log.tasks)) e.jira.finish(t);
+  e.jira.cfg.bulk = 'ok'; { let r = await e.h.jobStatus({ planId: e.plan.planId }); for (let i = 0; i < 20 && !r.finished; i++) r = await e.h.bulkAddLabel({ planId: e.plan.planId, dryRun: 'false' }, e.ctx); }
+  const u17 = await e.h.planUndoJob({ fromPlanId: e.plan.planId }, e.ctx);
+  check('AK17 an item recorded both by a Jira task and by the item-by-item editor is counted once (undo plan: 700 items)', /on 700 items/.test((u17 && u17.plan) || ''), S(u17 && (u17.plan || u17)));
+
+  // AK18 (#7) the job recorded more changes AFTER its undo was planned and run: a fresh undo is made, never "already undone".
+  e = await v7Env(modulePath, { n: 5 });
+  const p18 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'l18' }, e.ctx); await go(e, p18);
+  const u18 = await e.h.planUndoJob({ fromPlanId: p18.planId }, e.ctx); await go(e, u18);
+  { const k = 'plan:' + p18.planId.split('.')[0]; const st = JSON.parse(globalThis.__kvsStore.get(k)); st.changedCount = (st.changedCount || 0) + 1; globalThis.__kvsStore.set(k, JSON.stringify(st)); }
+  const a18 = await e.h.planUndoJob({ fromPlanId: p18.planId }, e.ctx);
+  check('AK18 changes recorded after an undo was planned: a new undo plan is made, not "already undone"', a18 && a18.planId && !a18.cannotUndo, S(a18 && (a18.cannotUndo || a18.plan || a18)));
+
+  // ---- AK19-AK23: the fourth Codex audit (research/codex-audit4-full-20261214.md) ----
+  // AK19 (#1) Jira's "updated" is epoch MILLISECONDS: the job's end is that time - not the time of a later status check.
+  e = await bulkScenario(modulePath, { n: 700, bulk: 'running' });
+  const old19 = readP(e.plan.planId).lastAppliedAt; const fin19 = old19 + 2 * 60000; let end19;
+  { const realNow = Date.now; Date.now = () => old19 + 60 * 60000; try { e.jira.cfg.queueUpdated = fin19; for (const t of Object.values(e.jira.log.tasks)) e.jira.finish(t); await e.h.jobStatus({ planId: e.plan.planId }, e.ctx); end19 = readP(e.plan.planId).lastAppliedAt; } finally { Date.now = realNow; } }
+  check('AK19 a task\'s finish time from Jira (epoch ms) ends the job\'s window - a status check an hour later does not move it', end19 === fin19, S({ old19, fin19, end19 }));
+
+  // AK20 (v31k19, fifth Codex audit #1; replaces the v31k18b "zero-write undo leaves the job open" check - the contract is
+  // now: accepting an undo closes its job) an undo plan made BEFORE the job ran forward again is refused as stale when it
+  // is accepted (it may not cover the new changes); nothing is written; a new undo plan puts everything back.
+  e = await v7Env(modulePath, { n: 5 });
+  const p20 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'l20' }, e.ctx); await go(e, p20);
+  const u20 = await e.h.planUndoJob({ fromPlanId: p20.planId }, e.ctx);
+  Object.assign(e.jira.cfg, { actor: 'acc-other' }); await editL(e, 'FAC-1', 'l20', 'remove'); await editL(e, 'FAC-2', 'l20', 'remove'); delete e.jira.cfg.actor;
+  await e.h.jobStatus({ planId: p20.planId }, e.ctx);
+  const f20 = await e.h.continuePlan({ planId: p20.planId }, e.ctx); // allowed: the undo was only shown
+  const mid20 = labelN(e, 'l20');
+  const r20 = await e.h.runPlan({ planId: u20.planId, whatWillHappen: u20.card }, e.ctx);
+  const after20 = labelN(e, 'l20');
+  // The new undo puts back what the job did once, and names the items the job changed AGAIN after someone else (the job's
+  // own change is its OLDEST in its window - 2026-12-11 review); "put back anyway" then takes those off too: 0 left.
+  const n20 = await e.h.planUndoJob({ fromPlanId: p20.planId }, e.ctx); const rn20 = n20 && n20.planId ? await go(e, n20) : null;
+  const fp20 = rn20 && rn20.changedLater ? await e.h.planUndoJob({ fromPlanId: n20.planId, putBackChangedLater: 'true' }, e.ctx) : null;
+  let fr20 = fp20 && fp20.planId ? await e.h.undoJobAction({ planId: fp20.planId, dryRun: 'false' }) : null; for (let i = 0; i < 6 && fr20 && fr20.finished === false; i++) fr20 = await e.h.undoJobAction({ planId: fp20.planId, dryRun: 'false' });
+  check('AK20 an undo plan made before the job ran again is refused as stale (nothing written); a new undo + "put back anyway" leaves 0', /ran again after this undo was planned/.test((r20 && r20.blocked) || '') && after20 === mid20 && mid20 > 0 && rn20 && rn20.finished === true && (rn20.undone + rn20.changedLater) === mid20 && labelN(e, 'l20') === 0, S({ r20: r20 && r20.blocked, mid20, after20, rn20: rn20 && [rn20.undone, rn20.changedLater], fr20: fr20 && fr20.receipt, left: labelN(e, 'l20') }));
+
+  // AK21 (#3) the job's record cannot be READ when the undo is about to write: nothing is written, the job is not marked
+  // closed by mistake; once storage answers, the undo finishes and closes the job.
+  e = await v7Env(modulePath, { n: 5 });
+  const p21 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'l21' }, e.ctx); await go(e, p21);
+  const u21 = await e.h.planUndoJob({ fromPlanId: p21.planId }, e.ctx); const before21 = labelN(e, 'l21');
+  globalThis.__kvsGetFail = 'plan:' + p21.planId.split('.')[0];
+  const ur21a = await go(e, u21); const mid21 = labelN(e, 'l21'); const closed21 = readP(u21.planId).closedSource === true;
+  globalThis.__kvsGetFail = null;
+  let ur21 = await e.h.continuePlan({ planId: u21.planId }, e.ctx); for (let i = 0; i < 8 && ur21 && ur21.finished === false; i++) ur21 = await e.h.continuePlan({ planId: u21.planId }, e.ctx);
+  const mark21 = globalThis.__kvsStore.has('undone:' + p21.planId.split('.')[0]);
+  check('AK21 a failed read of the job\'s record: the undo writes nothing and does not count the job as closed; later it finishes and closes it', before21 > 0 && mid21 === before21 && !closed21 && ur21 && ur21.finished === true && labelN(e, 'l21') === 0 && mark21, S({ mid21, closed21, ur21a: ur21a && (ur21a.receipt || ur21a.note), left: labelN(e, 'l21'), mark21 }));
+
+  // AK22 (#4) the "failed for a day" clock counts failed checks IN A ROW: one failure, a good answer, then a failure a
+  // day later - undo still waits for the task.
+  e = await bulkScenario(modulePath, { n: 700, bulk: 'running' });
+  const tid22 = Object.keys(e.jira.log.tasks)[0];
+  e.jira.cfg.queue429 = new Set([tid22]); await e.h.jobStatus({ planId: e.plan.planId }, e.ctx);
+  const had22 = !!readP(e.plan.planId).tasks.find((t) => String(t.taskId) === tid22).unknownSince;
+  await e.h.jobStatus({ planId: e.plan.planId }, e.ctx);
+  const reset22 = !readP(e.plan.planId).tasks.find((t) => String(t.taskId) === tid22).unknownSince;
+  // v31k21: the 14 days count from when the task was SENT (Jira's own retention), so a failure on day 2 still waits.
+  let u22; { const realNow = Date.now, t0 = Date.now(); Date.now = () => t0 + 2 * 24 * 3600000; try { e.jira.cfg.queue429 = new Set([tid22]); u22 = await e.h.planUndoJob({ fromPlanId: e.plan.planId }, e.ctx); } finally { Date.now = realNow; } }
+  check('AK22 one failed check, a good answer, a failure 2 days after the task was sent: it still counts as running (undo waits)', had22 && reset22 && /still working/.test((u22 && u22.ask) || ''), S({ had22, reset22, u22 }));
+
+  // AK23 (#4) after a day of failed checks the task's items are recorded - but when Jira answers again, its REAL status is
+  // taken (Jira keeps it 14 days): never closed as DEAD after one day.
+  e = await bulkScenario(modulePath, { n: 700, bulk: 'running' }); e.jira.refuse.clear();
+  for (const t of Object.values(e.jira.log.tasks)) e.jira.finish(t);
+  let fail23 = true; { const orig = e.jira.request; e.jira.request = (p, o, m) => (fail23 && p.startsWith('/rest/api/3/bulk/queue/') ? Promise.resolve({ ok: false, status: 503, json: async () => ({}), text: async () => '' }) : orig(p, o, m)); }
+  await e.h.jobStatus({ planId: e.plan.planId }, e.ctx);
+  const since23 = readP(e.plan.planId).tasks[0].unknownSince; let st23, u23;
+  let w23; { const realNow = Date.now; Date.now = () => since23 + 25 * 3600000; try { w23 = await e.h.planUndoJob({ fromPlanId: e.plan.planId }, e.ctx); fail23 = false; await e.h.jobStatus({ planId: e.plan.planId }, e.ctx); st23 = readP(e.plan.planId).tasks.map((t) => t.status); u23 = await e.h.planUndoJob({ fromPlanId: e.plan.planId }, e.ctx); } finally { Date.now = realNow; } }
+  check('AK23 a day of failed checks: undo waits; when Jira answers again the task gets its real status (COMPLETE), and undo is planned', /still working/.test((w23 && w23.ask) || '') && u23 && u23.planId && st23 && st23.every((s) => s === 'COMPLETE'), S({ w23: w23 && (w23.ask || w23.plan), u23: u23 && (u23.plan || u23.ask || u23.nothingToUndo), st23 }));
+
+  // ---- AK24-AK28: the fifth Codex audit (research/codex-audit5-full-20261214.md, probes research/audit5-v31k18b/) ----
+  const resp = (status, body = {}) => ({ ok: status >= 200 && status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
+  // AK24 (R1) every item was changed by someone else after the job; undo leaves all 3; "put back anyway" overwrites them;
+  // the job can still never run forward again.
+  e = await v7Env(modulePath, { n: 3 });
+  const p24 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'l24' }, e.ctx); await go(e, p24);
+  Object.assign(e.jira.cfg, { actor: 'acc-other' }); for (const it of e.jira.issues) await editL(e, it.key, 'zz24'); delete e.jira.cfg.actor;
+  const u24 = await e.h.planUndoJob({ fromPlanId: p24.planId }, e.ctx); const ur24 = await go(e, u24);
+  const f24 = await e.h.planUndoJob({ fromPlanId: u24.planId, putBackChangedLater: 'true' }, e.ctx);
+  let fr24 = await e.h.undoJobAction({ planId: f24.planId, dryRun: 'false' }); for (let i = 0; i < 6 && fr24 && fr24.finished === false; i++) fr24 = await e.h.undoJobAction({ planId: f24.planId, dryRun: 'false' });
+  const after24 = labelN(e, 'l24'); await e.h.jobStatus({ planId: p24.planId }, e.ctx);
+  const c24 = await e.h.continuePlan({ planId: p24.planId }, e.ctx);
+  check('AK24 after a "put back anyway" undo the job still never runs forward: labels stay off', ur24 && ur24.changedLater === 3 && after24 === 0 && labelN(e, 'l24') === 0 && /has been undone/.test((c24 && c24.blocked) || '') && !!readP(f24.planId).srcRand, S({ ur24: ur24 && ur24.receipt, fr24: fr24 && fr24.receipt, after24, now: labelN(e, 'l24'), c24 }));
+
+  // AK25 (R2) a removal (archive) job whose last answer was lost keeps items to retry; its undo (restore) brings all 3 back;
+  // "continue" on the removal job must not archive them again.
+  e = await v7Env(modulePath, { n: 3 });
+  { const orig = e.jira.request; let lose = true; e.jira.request = async (p, o, m) => { const r = await orig(p, o, m); if (lose && p === '/rest/api/3/issue/archive' && o && o.method === 'PUT') { lose = false; return resp(503); } return r; }; }
+  const p25 = await e.h.planDelete({ jql: 'project = FAC' }, e.ctx); await e.h.runPlan({ planId: p25.planId, whatWillHappen: p25.card }, e.ctx);
+  const arch25 = e.jira.issues.filter((i) => i.archived).length; const retry25 = (readP(p25.planId).retry || []).length;
+  const u25 = await e.h.planUndoJob({ fromPlanId: p25.planId }, e.ctx); await e.h.runPlan({ planId: u25.planId, whatWillHappen: u25.card }, e.ctx);
+  const back25 = e.jira.issues.filter((i) => i.archived).length;
+  const c25 = await e.h.continuePlan({ planId: p25.planId }, e.ctx);
+  check('AK25 after a removal job is restored, "continue" on it archives nothing again', arch25 === 3 && retry25 === 3 && back25 === 0 && e.jira.issues.filter((i) => i.archived).length === 0 && globalThis.__kvsStore.has('undone:' + p25.planId.split('.')[0]), S({ arch25, retry25, back25, now: e.jira.issues.filter((i) => i.archived).length, c25 }));
+
+  // AK26 (R6) undo shown; someone removes 650 labels; "continue" on the job hands Jira new bulk tasks; THEN the shown undo is
+  // accepted: refused as stale (nothing written). When those tasks land, a new undo plan puts every label back.
+  e = await v7Env(modulePath, { n: 700, bulk: 'running' }); e.jira.refuse.clear();
+  const p26 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'x' }, e.ctx); await e.h.runPlan({ planId: p26.planId, whatWillHappen: p26.card }, e.ctx);
+  for (const t of Object.values(e.jira.log.tasks)) e.jira.finish(t); await e.h.jobStatus({ planId: p26.planId }, e.ctx);
+  const u26 = await e.h.planUndoJob({ fromPlanId: p26.planId }, e.ctx);
+  for (const it of e.jira.issues.slice(0, 650)) await editL(e, it.key, 'x', 'remove');
+  await e.h.jobStatus({ planId: p26.planId }, e.ctx); await e.h.continuePlan({ planId: p26.planId }, e.ctx);
+  const pend26 = Object.values(e.jira.log.tasks).filter((t) => t.status !== 'COMPLETE');
+  const r26 = await e.h.runPlan({ planId: u26.planId, whatWillHappen: u26.card }, e.ctx);
+  for (const t of pend26) e.jira.finish(t); await e.h.jobStatus({ planId: p26.planId }, e.ctx);
+  const full26 = labelN(e, 'x');
+  const n26 = await e.h.planUndoJob({ fromPlanId: p26.planId }, e.ctx); let rn26 = n26 && n26.planId ? await go(e, n26) : null;
+  for (let i = 0; i < 20 && rn26 && rn26.finished === false; i++) rn26 = await e.h.continuePlan({ planId: n26.planId }, e.ctx);
+  const fp26 = rn26 && rn26.changedLater ? await e.h.planUndoJob({ fromPlanId: n26.planId, putBackChangedLater: 'true' }, e.ctx) : null;
+  let fr26 = fp26 && fp26.planId ? await e.h.undoJobAction({ planId: fp26.planId, dryRun: 'false' }) : null; for (let i = 0; i < 20 && fr26 && fr26.finished === false; i++) fr26 = await e.h.undoJobAction({ planId: fp26.planId, dryRun: 'false' });
+  check('AK26 a shown undo accepted after the job handed Jira new tasks is refused as stale; a new undo + "put back anyway" leaves 0', pend26.length > 0 && /ran again after this undo was planned/.test((r26 && r26.blocked) || '') && full26 === 700 && rn26 && rn26.finished === true && labelN(e, 'x') === 0, S({ pend: pend26.length, full26, rn26: rn26 && [rn26.undone, rn26.changedLater, rn26.finished], fr26: fr26 && fr26.receipt, left: labelN(e, 'x') }));
+
+  // AK27 (R4, R4b) a task's progress could not be read for a day, then Jira answers again with its real finish time: that
+  // time decides the job's end (not "a day later"), and an edit the user made by hand 12 hours later is NOT undone.
+  e = await bulkScenario(modulePath, { n: 700, bulk: 'running' });
+  const act27 = readP(e.plan.planId).lastAppliedAt + 120000; let end27, u27r; const fac4 = e.jira.issues.find((i) => i.key === 'FAC-4');
+  { const realNow = Date.now; try {
+    Date.now = () => act27; for (const t of Object.values(e.jira.log.tasks)) e.jira.finish(t); e.jira.cfg.queueUpdated = act27;
+    const orig = e.jira.request; let fail = true; e.jira.request = (p, o, m) => (fail && p.startsWith('/rest/api/3/bulk/queue/') ? Promise.resolve(resp(503)) : orig(p, o, m));
+    await e.h.jobStatus({ planId: e.plan.planId }); const since = readP(e.plan.planId).tasks[0].unknownSince;
+    Date.now = () => act27 + 12 * 3600000; e.jira.refuse.delete('FAC-4'); await editL(e, 'FAC-4', 'x');
+    Date.now = () => since + 25 * 3600000; await e.h.jobStatus({ planId: e.plan.planId });
+    fail = false; await e.h.jobStatus({ planId: e.plan.planId }); end27 = readP(e.plan.planId).lastAppliedAt;
+    const u = await e.h.planUndoJob({ fromPlanId: e.plan.planId }, e.ctx); u27r = u && u.planId ? await go(e, u) : u;
+  } finally { Date.now = realNow; } }
+  check('AK27 a task Jira answers about again after a day: its real finish time ends the job; a hand edit 12 h later stays', end27 === act27 && fac4.labels.has('x') && u27r && u27r.finished === true, S({ act27, end27, fac4: fac4.labels.has('x'), u27r: u27r && (u27r.receipt || u27r) }));
+
+  // AK28 (R5, R5b) four tasks Jira has not answered about for a day: "continue" hands Jira no fifth task, and status does not
+  // say Jira's tasks are done.
+  e = await bulkScenario(modulePath, { n: 5000, bulk: 'running' });
+  const t28 = Object.keys(e.jira.log.tasks).length; let s28, n28;
+  { const orig = e.jira.request; e.jira.request = (p, o, m) => (p.startsWith('/rest/api/3/bulk/queue/') ? Promise.resolve(resp(503)) : orig(p, o, m)); }
+  await e.h.jobStatus({ planId: e.plan.planId }); const since28 = readP(e.plan.planId).tasks[0].unknownSince;
+  for (const it of e.jira.issues.filter((i) => i.labels.has('x'))) await editL(e, it.key, 'x', 'remove');
+  { const realNow = Date.now; try { Date.now = () => since28 + 25 * 3600000; s28 = await e.h.jobStatus({ planId: e.plan.planId }); await e.h.bulkAddLabel({ planId: e.plan.planId, dryRun: 'false' }, e.ctx); n28 = Object.keys(e.jira.log.tasks).length; } finally { Date.now = realNow; } }
+  check('AK28 tasks Jira has not answered about still hold their bulk slots (no 5th task) and status does not call them done', t28 === 4 && n28 === 4 && !/tasks are done/.test((s28 && s28.next) || ''), S({ t28, n28, next: s28 && s28.next }));
+
+  // ---- AK29-AK31: the sixth Codex audit (research/codex-audit6-full-20261214.md, probes research/audit6-v31k19/) ----
+  // AK29 (S1) a create job made 50 of 100 items; its undo archived those 50; "continue" on the create job creates nothing.
+  e = await v7Env(modulePath, { n: 3 });
+  let tick29 = Date.now(); let c29, u29r, a29, v29;
+  { const realNow = Date.now; try {
+    Date.now = () => tick29;
+    const p = await e.h.planCreate({ project: 'FAC', items: Array.from({ length: 100 }, (_, i) => 'Item ' + i).join('\n') }, e.ctx);
+    { const orig = e.jira.request; let once = true; e.jira.request = async (q, o, m) => { const r = await orig(q, o, m); if (once && q === '/rest/api/3/issue/bulk' && o && o.method === 'POST') { once = false; tick29 += 11000; } return r; }; }
+    await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); u29r = await e.h.runPlan({ planId: u.planId, whatWillHappen: u.card }, e.ctx);
+    const made = () => e.jira.issues.filter((i) => Number(i.id) >= 30000);
+    a29 = made().filter((i) => i.archived).length;
+    c29 = await e.h.continuePlan({ planId: p.planId }, e.ctx);
+    v29 = made().filter((i) => !i.archived).length;
+  } finally { Date.now = realNow; } }
+  check('AK29 after the undo of a part-done create job, "continue" on the create job makes no more items', a29 === 50 && v29 === 0 && /has been undone/.test((c29 && c29.blocked) || ''), S({ a29, v29, c29: c29 && (c29.blocked || c29.receipt) }));
+
+  // AK30 (S5) a comment job posted 25 of 30; 12 hours later the user posts the same text by hand on one of those items; a
+  // "continue" that writes nothing (all refused) must not stretch the job's window: undo removes the job's comment, keeps
+  // the user's.
+  e = await v7Env(modulePath, { n: 30 }); e.jira.refuse.clear();
+  let tick30 = Date.now(); let keep30, gone30;
+  { const realNow = Date.now; try {
+    Date.now = () => tick30;
+    const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit note' }, e.ctx);
+    const orig = e.jira.request; let first = true, deny = false;
+    e.jira.request = async (q, o, m) => { if (deny && /\/comment$/.test(q) && o && o.method === 'POST') return resp(403); const r = await orig(q, o, m); if (first && /\/comment$/.test(q) && o && o.method === 'POST') { first = false; tick30 += 11000; } return r; };
+    await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx); legacy(p); // v31k28: the window rule is the legacy rule (stamped jobs ignore it) - fourteenth Codex audit #4
+    const item = e.jira.issues.find((i) => i.comments.length > 0); const jobId = item.comments[0].id;
+    tick30 += 12 * 3600000;
+    await orig('/rest/api/3/issue/' + item.id + '/comment', { method: 'POST', body: JSON.stringify({ body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Audit note' }] }] } }) }, 'user');
+    const handId = item.comments[item.comments.length - 1].id;
+    deny = true; await e.h.continuePlan({ planId: p.planId }, e.ctx);
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); await go(e, u);
+    const ids = item.comments.map((c) => c.id); keep30 = ids.includes(handId); gone30 = !ids.includes(jobId);
+  } finally { Date.now = realNow; } }
+  check('AK30 a "continue" that wrote nothing does not widen the job\'s window: undo removes the job\'s comment and keeps the user\'s', keep30 === true && gone30 === true, S({ keep30, gone30 }));
+
+  // AK31 (S6) a removal (archive) job is paused after its first 250 of 500; its restore is SHOWN then; the job's step
+  // finishes all 500; the restore is accepted: refused as stale (nothing restored); a new restore brings back all 500.
+  e = await v7Env(modulePath, { n: 500 }); e.jira.refuse.clear();
+  let r31, left31, done31;
+  { const realNow = Date.now; const t31 = Date.now(); try {
+    Date.now = () => t31;
+    const p = await e.h.planDelete({ jql: 'project = FAC' }, e.ctx);
+    const orig = e.jira.request; let release, entered; const wait = new Promise((res) => { release = res; }); const inside = new Promise((res) => { entered = res; }); let once = true;
+    e.jira.request = async (q, o, m) => { const r = await orig(q, o, m); if (once && q === '/rest/api/3/issue/archive' && o && o.method === 'PUT') { once = false; entered(); await wait; } return r; };
+    const pending = e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx); await inside;
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx);
+    release(); await pending;
+    r31 = await e.h.runPlan({ planId: u.planId, whatWillHappen: u.card }, e.ctx);
+    left31 = e.jira.issues.filter((i) => i.archived).length;
+    const u2 = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); let d = u2 && u2.planId ? await e.h.runPlan({ planId: u2.planId, whatWillHappen: u2.card }, e.ctx) : u2;
+    for (let i = 0; i < 10 && d && d.finished === false; i++) d = await e.h.continuePlan({ planId: u2.planId }, e.ctx);
+    done31 = e.jira.issues.filter((i) => i.archived).length;
+  } finally { Date.now = realNow; } }
+  check('AK31 a restore shown while its removal job was mid-step is refused as stale once accepted; a new restore brings back all 500', /ran again after this undo was planned/.test((r31 && r31.blocked) || '') && left31 === 500 && done31 === 0, S({ r31: r31 && (r31.blocked || r31.receipt), left31, done31 }));
+
+  // ---- AK32-AK37: the seventh Codex audit (research/codex-audit7-full-20261214.md, probes research/audit7-v31k20/) ----
+  // AK32 (#4/T1) a comment job posts 25 of 30; 12 hours later "continue" posts the other 5; undo removes all 30.
+  e = await v7Env(modulePath, { n: 30 }); e.jira.refuse.clear(); let u32r, left32;
+  { const realNow = Date.now; let tick = Date.now(); try {
+    Date.now = () => tick;
+    const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit seven note' }, e.ctx);
+    const orig = e.jira.request; let stop = true; e.jira.request = async (q, o, m) => { const r = await orig(q, o, m); if (stop && /\/comment$/.test(q) && o && o.method === 'POST') { stop = false; tick += 11000; } return r; };
+    await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx); legacy(p);
+    tick += 12 * 3600000; await e.h.continuePlan({ planId: p.planId }, e.ctx);
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); u32r = await go(e, u);
+    left32 = e.jira.issues.filter((i) => i.comments.length).length;
+  } finally { Date.now = realNow; } }
+  check('AK32 comments posted by a later "continue" are undone too: 0 left', u32r && u32r.finished === true && left32 === 0, S({ left32, u32r: u32r && u32r.receipt }));
+
+  // AK33 (#5/T2) a task that finished long ago is first checked on day 15 and Jira no longer knows it: it is closed at once
+  // (Jira keeps tasks 14 days from when they were SENT) and undo can go ahead - no second 14-day wait.
+  e = await bulkScenario(modulePath, { n: 700, bulk: 'running' }); e.jira.refuse.clear(); let u33;
+  { const realNow = Date.now; try {
+    const sent = Date.parse(readP(e.plan.planId).tasks[0].submittedAt); let tick = sent + 120000; Date.now = () => tick;
+    for (const t of Object.values(e.jira.log.tasks)) e.jira.finish(t);
+    const orig = e.jira.request; e.jira.request = (q, o, m) => (q.startsWith('/rest/api/3/bulk/queue/') ? Promise.resolve(resp(404)) : orig(q, o, m));
+    tick = sent + 15 * 86400000; await e.h.jobStatus({ planId: e.plan.planId }); u33 = await e.h.planUndoJob({ fromPlanId: e.plan.planId }, e.ctx);
+  } finally { Date.now = realNow; } }
+  check('AK33 a task Jira no longer knows, first checked on day 15: undo is planned at once (14 days count from when it was sent)', u33 && u33.planId, S(u33 && (u33.plan || u33.ask)));
+
+  // AK34 (#2/F4) the first Jira task ends with no item list (every item it was given is recorded) and changed nothing on its
+  // first item; the user labels that item by hand at 12 h; the second task ends at 13 h having changed NOTHING (empty list).
+  // That empty task must not stretch the job's window: undo leaves the hand-made label alone.
+  e = await bulkScenario(modulePath, { n: 1400, bulk: 'running' }); let keep34;
+  { const realNow = Date.now; try {
+    const sent = Date.parse(readP(e.plan.planId).tasks[0].submittedAt); let tick = sent + 120000; Date.now = () => tick;
+    const entries = Object.entries(e.jira.log.tasks); e.jira.cfg.bulkGenericFail = 'always'; e.jira.finish(entries[0][1]); entries[0][1].noList = true;
+    const target = e.jira.issues.find((i) => i.id === String(entries[0][1].ids[0])); e.jira.refuse.delete(target.key);
+    const ends = { [entries[0][0]]: tick }; const orig = e.jira.request;
+    e.jira.request = async (q, o, m) => { const r = await orig(q, o, m); if (q.startsWith('/rest/api/3/bulk/queue/') && r.ok) { const b = await r.json(); b.updated = ends[q.split('/').at(-1)] || tick; return resp(200, b); } return r; };
+    await e.h.jobStatus({ planId: e.plan.planId });
+    tick = sent + 12 * 3600000; await editL(e, target.key, 'x');
+    tick = sent + 13 * 3600000; e.jira.finish(entries[1][1]); ends[entries[1][0]] = tick;
+    await e.h.jobStatus({ planId: e.plan.planId }); const u = await e.h.planUndoJob({ fromPlanId: e.plan.planId }, e.ctx); let r = u && u.planId ? await go(e, u) : u; for (let i = 0; i < 20 && r && r.finished === false; i++) r = await e.h.continuePlan({ planId: u.planId }, e.ctx);
+    keep34 = target.labels.has('x');
+  } finally { Date.now = realNow; } }
+  check('AK34 a Jira task that changed nothing does not stretch the job\'s window: a hand edit made after the real work stays', keep34 === true, S({ keep34 }));
+
+  // AK35 (#6/T5) a create job made 100 of 150; the reply for the last 50 was lost. Undo settles them by the stamp (never by
+  // creating the rest): once settled, undo archives the 100 made - and no more items are ever created.
+  e = await v7Env(modulePath, { n: 3 }); let made35, arch35, u35a, u35;
+  { const realNow = Date.now; let tick = Date.now(); try {
+    Date.now = () => tick;
+    const p = await e.h.planCreate({ project: 'FAC', items: Array.from({ length: 150 }, (_, i) => 'Audit seven create ' + i).join('\n') }, e.ctx);
+    const orig = e.jira.request; let posts = 0; e.jira.request = async (q, o, m) => { const r = await orig(q, o, m); if (q === '/rest/api/3/issue/bulk' && o && o.method === 'POST' && ++posts === 2) { tick += 11000; throw new Error('lost create reply'); } return r; };
+    await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    u35a = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); tick += 120000;
+    u35 = u35a && u35a.planId ? u35a : await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx);
+    if (u35 && u35.planId) { let r = await e.h.runPlan({ planId: u35.planId, whatWillHappen: u35.card }, e.ctx); for (let i = 0; i < 10 && r && r.finished === false; i++) r = await e.h.continuePlan({ planId: u35.planId }, e.ctx); }
+    const made = e.jira.issues.filter((i) => Number(i.id) >= 30000); made35 = made.length; arch35 = made.filter((i) => i.archived).length;
+  } finally { Date.now = realNow; } }
+  check('AK35 undo of a create job with lost replies settles them itself: undo of the 100 made, never more created', made35 === 100 && arch35 === 100 && u35 && u35.planId, S({ made35, arch35, u35a: u35a && (u35a.ask || u35a.plan), u35: u35 && (u35.plan || u35.ask) }));
+
+  // AK36 (#3/F5) a move job's progress read fails (503): "continue" waits - it never takes the task as finished and sends
+  // the items again (a second task could move them back after an undo).
+  e = await v7Env(modulePath, { n: 3, moveSlow: true }); e.jira.refuse.clear(); let n36, c36;
+  { const p = await e.h.planMove({ jql: 'project = FAC', project: 'PLAT' }, e.ctx); const orig = e.jira.request; const fail = new Set();
+    e.jira.request = (q, o, m) => (q.startsWith('/rest/api/3/bulk/queue/') && fail.has(q.split('/').at(-1)) ? Promise.resolve(resp(503)) : orig(q, o, m));
+    await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx); const tasks = Object.keys(e.jira.log.tasks); fail.add(tasks[0]);
+    c36 = await e.h.continuePlan({ planId: p.planId }, e.ctx); n36 = Object.keys(e.jira.log.tasks).length; }
+  check('AK36 a failed progress read of a move task never sends the move again', n36 === 1 && c36 && c36.finished !== true, S({ n36, c36: c36 && (c36.receipt || c36) }));
+
+  // AK37 (F6) a create job made 50 of 150, then Jira said "too many requests" (definitely not created): undo of the 50 is
+  // planned at once - no "continue first".
+  e = await v7Env(modulePath, { n: 3 }); let u37;
+  { const p = await e.h.planCreate({ project: 'FAC', items: Array.from({ length: 150 }, (_, i) => 'Rate limited ' + i).join('\n') }, e.ctx); const orig = e.jira.request; let posts = 0;
+    e.jira.request = (q, o, m) => (q === '/rest/api/3/issue/bulk' && o && o.method === 'POST' && ++posts > 1 ? Promise.resolve(resp(429)) : orig(q, o, m));
+    await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx); u37 = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); }
+  check('AK37 lines Jira refused with "too many requests" (not created) do not block undo of the items that were made', u37 && u37.planId && /50 work items/.test(u37.plan || ''), S(u37 && (u37.plan || u37.ask)));
+
+  // ---- AK38-AK39: the eighth Codex audit (research/codex-audit8-full-20261214.md, probes research/audit8-v31k21/) ----
+  // AK38 (P1) a comment job: Jira lost one reply (the comment WAS posted). 12 hours later the user posts the same text by hand
+  // on another item; "continue" only confirms the lost one (posts nothing) - undo removes the job's comments, keeps the user's.
+  e = await v7Env(modulePath, { n: 3, fail: { 'FAC-1': ['lost'] } }); e.jira.refuse.clear(); let keep38, posts38;
+  { const realNow = Date.now; let tick = Date.now(); try {
+    Date.now = () => tick;
+    const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit eight note' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx); legacy(p);
+    tick += 12 * 3600000;
+    await e.jira.request('/rest/api/3/issue/' + e.jira.issues[1].id + '/comment', { method: 'POST', body: JSON.stringify({ body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Audit eight note' }] }] } }) }, 'user');
+    const hand = e.jira.issues[1].comments[e.jira.issues[1].comments.length - 1].id;
+    const before = e.jira.log.comments; await e.h.continuePlan({ planId: p.planId }, e.ctx); posts38 = e.jira.log.comments - before;
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); await go(e, u);
+    keep38 = e.jira.issues[1].comments.some((c) => c.id === hand) && e.jira.issues[1].comments.length === 1;
+  } finally { Date.now = realNow; } }
+  check('AK38 a "continue" that only confirms an earlier comment does not widen the window: the user\'s same-text comment stays and the job\'s goes', posts38 === 0 && keep38 === true, S({ posts38, keep38 }));
+
+  // AK39 (P2) a move task saved before v31k21 (no send time): a failed progress read must not send the move again.
+  e = await v7Env(modulePath, { n: 3, moveSlow: true }); e.jira.refuse.clear(); let n39;
+  { const p = await e.h.planMove({ jql: 'project = FAC', project: 'PLAT' }, e.ctx); const orig = e.jira.request; const fail = new Set();
+    e.jira.request = (q, o, m) => (q.startsWith('/rest/api/3/bulk/queue/') && fail.has(q.split('/').at(-1)) ? Promise.resolve(resp(503)) : orig(q, o, m));
+    await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    { const k = 'plan:' + p.planId.split('.')[0]; const st = JSON.parse(globalThis.__kvsStore.get(k)); for (const t of Object.values(st.moveTasks || {})) delete t.at; globalThis.__kvsStore.set(k, JSON.stringify(st)); }
+    fail.add(Object.keys(e.jira.log.tasks)[0]); await e.h.continuePlan({ planId: p.planId }, e.ctx); n39 = Object.keys(e.jira.log.tasks).length; }
+  check('AK39 a move task from before v31k21 (no send time) is not sent again after a failed progress read', n39 === 1, S({ n39 }));
+
+  // ---- AK40-AK42: the ninth Codex audit (research/codex-audit9-full-20261214.md) ----
+  // AK40 (#1) a comment job posts its first batch; 12 hours later "continue" posts the rest but every answer is lost; the
+  // next "continue" only confirms them. Undo removes all 30: the window reaches the late comments Jira really made.
+  e = await v7Env(modulePath, { n: 30 }); e.jira.refuse.clear(); let u40r, left40;
+  { const realNow = Date.now; let tick = Date.now(); try {
+    Date.now = () => tick;
+    const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit nine note' }, e.ctx);
+    const orig = e.jira.request; let stop = true; e.jira.request = async (q, o, m) => { const r = await orig(q, o, m); if (stop && /\/comment$/.test(q) && o && o.method === 'POST') { stop = false; tick += 11000; } return r; };
+    await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx); legacy(p);
+    tick += 12 * 3600000; e.jira.cfg.fail = Object.fromEntries(e.jira.issues.filter((i) => !i.comments.length).map((i) => [i.key, ['lost']]));
+    await e.h.continuePlan({ planId: p.planId }, e.ctx);
+    tick += 60000; await e.h.continuePlan({ planId: p.planId }, e.ctx);
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); u40r = await go(e, u);
+    left40 = e.jira.issues.filter((i) => i.comments.length).length;
+  } finally { Date.now = realNow; } }
+  check('AK40 comments whose answer was lost in a late "continue" are inside the undo window: 0 left', u40r && u40r.finished === true && left40 === 0, S({ left40, u40r: u40r && u40r.receipt }));
+
+  // AK41 (#2) the first call dies after Jira posted all 3 comments, before its last save (no end time stored). 12 hours
+  // later the user posts the same text by hand; "continue" only confirms the 3. Undo removes the job's 3, keeps the user's.
+  e = await v7Env(modulePath, { n: 3 }); e.jira.refuse.clear(); let keep41, posts41, gone41;
+  { const realNow = Date.now; let tick = Date.now(); try {
+    Date.now = () => tick;
+    const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit nine twin' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx); legacy(p);
+    const k = 'plan:' + p.planId.split('.')[0]; const st = JSON.parse(globalThis.__kvsStore.get(k));
+    st.inflight = e.jira.issues.map((i) => i.id); st.done = 0; delete st.lastAppliedAt; st.leaseUntil = 0; st.status = 'partial'; globalThis.__kvsStore.set(k, JSON.stringify(st));
+    tick += 12 * 3600000;
+    await e.jira.request('/rest/api/3/issue/' + e.jira.issues[1].id + '/comment', { method: 'POST', body: JSON.stringify({ body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Audit nine twin' }] }] } }) }, 'user');
+    const hand = e.jira.issues[1].comments[e.jira.issues[1].comments.length - 1].id;
+    const before = e.jira.log.comments; await e.h.continuePlan({ planId: p.planId }, e.ctx); posts41 = e.jira.log.comments - before;
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); const ur41 = await go(e, u);
+    keep41 = e.jira.issues[1].comments.some((c) => c.id === hand);
+    // v31k25: item 2 holds the job's comment AND the user's twin, both by me inside the job's time: undo cannot tell them
+    // apart, so it deletes neither and names the item; the other two job comments go.
+    gone41 = !e.jira.issues[0].comments.length && !e.jira.issues[2].comments.length && e.jira.issues[1].comments.length === 2 && /could not tell which one the job wrote/.test((ur41 && ur41.receipt) || '');
+  } finally { Date.now = realNow; } }
+  check('AK41 a first call that died before saving (job from before v31k24): the user\'s twin is never deleted; an item with two same-text comments is left and named', posts41 === 0 && keep41 === true && gone41 === true, S({ posts41, keep41, gone41 }));
+
+  // AK42 (#4) a work log whose answer was lost, confirmed 12 hours later: the job's end stays when Jira made it, not "now".
+  e = await v7Env(modulePath, { n: 3 }); e.jira.refuse.clear(); e.jira.cfg.worklogLost = new Set(['FAC-2']); let end42, t42, n42;
+  { const realNow = Date.now; let tick = Date.now(); try {
+    Date.now = () => tick;
+    const p = await e.h.bulkLogWork({ jql: 'project = FAC', timeSpent: '2h' }, e.ctx); await e.h.bulkLogWork({ planId: p.planId, dryRun: 'false' }, e.ctx);
+    t42 = tick; tick += 12 * 3600000; await e.h.bulkLogWork({ planId: p.planId, dryRun: 'false' }, e.ctx);
+    end42 = readP(p.planId).lastAppliedAt; n42 = e.jira.issues.reduce((a, i) => a + (i.worklogs || []).length, 0);
+  } finally { Date.now = realNow; } }
+  check('AK42 confirming a lost work log 12 hours later does not move the job\'s end to now (and logs nothing twice)', n42 === 3 && end42 > 0 && end42 < t42 + 3600000, S({ end42, t42, n42 }));
+
+  // ---- AK43-AK45: the tenth Codex audit (research/codex-audit10-full-20261214.md) - v31k24 stamps a job's comments ----
+  // AK43 (#2) the user writes the same text by hand one minute in - on an item the job already did AND on one it has not
+  // reached; 12 hours later the job posts there (answers lost), confirms, then is undone. Only the job's 30 go; both twins stay.
+  e = await v7Env(modulePath, { n: 30 }); e.jira.refuse.clear(); let keep43, left43, u43r;
+  { const realNow = Date.now; let tick = Date.now(); try {
+    Date.now = () => tick;
+    const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit ten note' }, e.ctx);
+    const orig = e.jira.request; let stop = true; e.jira.request = async (q, o, m) => { const r = await orig(q, o, m); if (stop && /\/comment$/.test(q) && o && o.method === 'POST') { stop = false; tick += 11000; } return r; };
+    await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const unposted = e.jira.issues.filter((i) => !i.comments.length), early = e.jira.issues.find((i) => i.comments.length);
+    tick += 60000;
+    await e.jira.request('/rest/api/3/issue/' + early.id + '/comment', { method: 'POST', body: cbody('Audit ten note') }, 'user');
+    await e.jira.request('/rest/api/3/issue/' + unposted[0].id + '/comment', { method: 'POST', body: cbody('Audit ten note') }, 'user');
+    const hands = [early.comments.at(-1).id, unposted[0].comments.at(-1).id];
+    tick += 12 * 3600000; e.jira.cfg.fail = Object.fromEntries(unposted.map((i) => [i.key, ['lost']]));
+    await e.h.continuePlan({ planId: p.planId }, e.ctx);
+    tick += 60000; await e.h.continuePlan({ planId: p.planId }, e.ctx);
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); u43r = await go(e, u);
+    const all = e.jira.issues.flatMap((i) => i.comments);
+    keep43 = hands.every((h) => all.some((c) => c.id === h)); left43 = all.filter((c) => !hands.includes(c.id)).length;
+  } finally { Date.now = realNow; } }
+  check('AK43 the job\'s stamp decides: both hand-written twins stay, all 30 job comments go', keep43 === true && left43 === 0 && u43r && u43r.finished === true, S({ keep43, left43, u43r: u43r && u43r.receipt }));
+
+  // AK44 (#3) all three answers lost; the look-up for the second throws once. Nothing is counted twice: 3 of 3, never 4 of 3.
+  e = await v7Env(modulePath, { n: 3 }); e.jira.refuse.clear(); e.jira.cfg.fail = Object.fromEntries(e.jira.issues.map((i) => [i.key, ['lost']])); let done44, n44, rec44;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit ten count' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const orig = e.jira.request; let gets = 0; e.jira.request = async (q, o, m) => { if (/\/comment\?/.test(q) && ++gets === 2) throw new Error('socket hang up'); return orig(q, o, m); };
+    await e.h.continuePlan({ planId: p.planId }, e.ctx).catch(() => null); e.jira.request = orig;
+    const r = await e.h.continuePlan({ planId: p.planId }, e.ctx);
+    done44 = readP(p.planId).done; n44 = e.jira.issues.reduce((a, i) => a + i.comments.length, 0); rec44 = (r && r.receipt) || ''; }
+  check('AK44 a look-up that fails mid-way is retried, never half-counted: 3 comments, done 3', done44 === 3 && n44 === 3 && !/4 of 3/.test(rec44), S({ done44, n44, rec44 }));
+
+  // AK45 Jira did NOT save one post (5xx), and the user wrote the same text on that item by hand. The twin is not taken as
+  // the job's: "continue" posts the job's own comment there.
+  e = await v7Env(modulePath, { n: 3 }); e.jira.refuse.clear(); e.jira.cfg.fail = { 'FAC-2': ['drop'] }; let mine45, hand45;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit ten drop' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues.find((i) => i.key === 'FAC-2');
+    await e.jira.request('/rest/api/3/issue/' + it.id + '/comment', { method: 'POST', body: cbody('Audit ten drop') }, 'user');
+    const hand = it.comments.at(-1).id;
+    await e.h.continuePlan({ planId: p.planId }, e.ctx);
+    mine45 = it.comments.filter((c) => c.id !== hand).length; hand45 = it.comments.some((c) => c.id === hand); }
+  check('AK45 a post Jira did not save is posted again even when a hand-written twin sits on the item', mine45 === 1 && hand45 === true, S({ mine45, hand45 }));
+
+  // ---- AK46-AK49: v31k25 (the eleventh Codex audit, research/codex-audit11-full-20261214.md, and a live edit test) ----
+  // AK46 the user edited one of the job's (stamped) comments after the job: undo leaves it and names it as changed after the
+  // job; "put back anyway" keeps it too. The other two are removed.
+  e = await v7Env(modulePath, { n: 3 }); e.jira.refuse.clear(); let kept46, rec46, pb46;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit eleven note' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0]; const c = it.comments.at(-1); c.body = JSON.parse(cbody('Audit eleven note, edited')).body;
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); const ur = await go(e, u); rec46 = (ur && ur.receipt) || '';
+    pb46 = await e.h.planUndoJob({ fromPlanId: u.planId, putBackChangedLater: 'true' }, e.ctx);
+    kept46 = it.comments.some((x) => x.id === c.id) && e.jira.issues.slice(1).every((i) => !i.comments.length) && !/putBackChangedLater/.test((ur && ur.next) || ''); }
+  check('AK46 an edited job comment is left and named by undo, "put back anyway" keeps it, and the undo never offers it', kept46 === true && /1 was changed after the job/.test(rec46) && /kept as they are/.test((pb46 && pb46.nothingToUndo) || ''), S({ kept46, rec46, pb46 }));
+
+  // AK47 (#3) a job from before v31k24: FAC-2's first post is refused for now (429); the user writes the same text on FAC-2
+  // by hand a minute later; 12 hours later the job posts there (answer lost) and confirms it. Undo never deletes the twin.
+  e = await v7Env(modulePath, { n: 2 }); e.jira.refuse.clear(); e.jira.cfg.fail = { 'FAC-2': ['429'] }; let twin47, other47;
+  { const realNow = Date.now; let tick = Date.now(); try {
+    Date.now = () => tick;
+    const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit eleven old' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx); legacy(p);
+    const it = e.jira.issues.find((i) => i.key === 'FAC-2'); tick += 60000;
+    await e.jira.request('/rest/api/3/issue/' + it.id + '/comment', { method: 'POST', body: cbody('Audit eleven old') }, 'user');
+    const hand = it.comments.at(-1).id;
+    tick += 12 * 3600000; e.jira.cfg.fail = { 'FAC-2': ['lost'] };
+    await e.h.continuePlan({ planId: p.planId }, e.ctx); tick += 60000; await e.h.continuePlan({ planId: p.planId }, e.ctx);
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); await go(e, u);
+    twin47 = it.comments.some((c) => c.id === hand); other47 = e.jira.issues.find((i) => i.key === 'FAC-1').comments.length;
+  } finally { Date.now = realNow; } }
+  check('AK47 a hand-written twin written before the job\'s delayed post is never deleted by undo (job from before v31k24)', twin47 === true && other47 === 0, S({ twin47, other47 }));
+
+  // AK48 (#1) a stamped comment whose answer was lost, then 60 newer comments by others on that item: "continue" reads every
+  // page - finds it, posts nothing again - and undo removes it.
+  e = await v7Env(modulePath, { n: 3 }); e.jira.refuse.clear(); e.jira.cfg.fail = { 'FAC-1': ['lost'] }; let posts48, left48;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit eleven page' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues.find((i) => i.key === 'FAC-1');
+    for (let k = 0; k < 150; k++) it.comments.push({ id: String(70000 + k), body: JSON.parse(cbody('other ' + k)).body, created: Date.now() + 1000 + k, author: 'other-9', properties: [] });
+    const before = e.jira.log.comments; await e.h.continuePlan({ planId: p.planId }, e.ctx); posts48 = e.jira.log.comments - before;
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); await go(e, u);
+    left48 = e.jira.issues.flatMap((i) => i.comments).filter((c) => c.author !== 'other-9').length; }
+  check('AK48 a job comment pushed past the first page of comments is still found: not posted again, and undone', posts48 === 0 && left48 === 0, S({ posts48, left48 }));
+
+  // AK49 (#2) an undo planned by an older version (no stamp copied): the undo reads the stamp from the job itself - the
+  // user's same-text comment inside the job's time stays, the job's comments go.
+  e = await v7Env(modulePath, { n: 3 }); e.jira.refuse.clear(); let twin49, left49;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit eleven planner' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[1];
+    await e.jira.request('/rest/api/3/issue/' + it.id + '/comment', { method: 'POST', body: cbody('Audit eleven planner') }, 'user');
+    const hand = it.comments.at(-1).id;
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx);
+    { const k = 'plan:' + u.planId.split('.')[0]; const st = JSON.parse(globalThis.__kvsStore.get(k)); delete st.source.commentStamp; globalThis.__kvsStore.set(k, JSON.stringify(st)); }
+    await go(e, u);
+    twin49 = it.comments.some((c) => c.id === hand); left49 = e.jira.issues.flatMap((i) => i.comments).filter((c) => c.id !== hand).length; }
+  check('AK49 an undo planned without the job\'s stamp still undoes by the stamp: the twin stays, the job\'s 3 go', twin49 === true && left49 === 0, S({ twin49, left49 }));
+
+  // ---- AK50-AK54: v31k26 (the twelfth Codex audit, research/codex-audit12-full-20261214.md) ----
+  // AK50 (#1) a stamped comment whose answer was lost sits under 150 newer comments; one newer comment is deleted between
+  // the first and second page of the look-up. The shifting read is not taken as "not there": nothing posted twice, undone.
+  e = await v7Env(modulePath, { n: 3 }); e.jira.refuse.clear(); e.jira.cfg.fail = { 'FAC-1': ['lost'] }; let posts50, left50;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit twelve shift' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues.find((i) => i.key === 'FAC-1');
+    for (let k = 0; k < 99; k++) it.comments.push({ id: String(80000 + k), body: JSON.parse(cbody('other ' + k)).body, created: Date.now() + 1000 + k, author: 'other-9', properties: [] }); // v31k29d: 99 + the one that arrives before each first page = ours at index 100, the page boundary
+    const orig = e.jira.request; // v31k29b: the list shifts after EVERY first page (not just once), so a second look-up cannot rescue a scan that trusts a short read
+    let extra = 0; // v31k29c: a newer comment arrives before each first page and one is deleted after it, so ours sits on the page boundary at EVERY read
+    e.jira.request = async (q, o, m) => { const first = q.includes('/issue/' + it.id + '/comment?') && /startAt=0\b/.test(q); if (first) it.comments.push({ id: String(90000 + extra++), body: JSON.parse(cbody('later ' + extra)).body, created: Date.now() + 5000 + extra, author: 'other-9', properties: [] }); const r = await orig(q, o, m); if (first) { it.comments.splice(it.comments.length - 5, 1); } return r; };
+    const before = e.jira.log.comments; await e.h.continuePlan({ planId: p.planId }, e.ctx); e.jira.request = orig; await e.h.continuePlan({ planId: p.planId }, e.ctx); posts50 = e.jira.log.comments - before;
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); await go(e, u);
+    left50 = e.jira.issues.flatMap((i) => i.comments).filter((c) => c.author !== 'other-9').length; }
+  check('AK50 a comment list that shifts between pages is never taken as "not there": nothing posted twice, and undone', posts50 === 0 && left50 === 0, S({ posts50, left50 }));
+
+  // AK51 (#2) an undo planned without the stamp, and the read of the job fails on that step: nothing is undone by guessing.
+  // FAC-2's job comment was edited by the user, who also wrote the job's text again by hand; that twin must never be deleted.
+  e = await v7Env(modulePath, { n: 3 }); e.jira.refuse.clear(); let twin51, edited51, left51;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit twelve read' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[1]; const mineC = it.comments.at(-1); mineC.body = JSON.parse(cbody('Audit twelve read, edited')).body;
+    await e.jira.request('/rest/api/3/issue/' + it.id + '/comment', { method: 'POST', body: cbody('Audit twelve read') }, 'user');
+    const hand = it.comments.at(-1).id;
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx);
+    let srcKey;
+    { const k = 'plan:' + u.planId.split('.')[0]; const st = JSON.parse(globalThis.__kvsStore.get(k)); delete st.source.commentStamp; globalThis.__kvsStore.set(k, JSON.stringify(st)); srcKey = 'plan:' + String(st.srcRand).split('.')[0]; }
+    // only the undo's own read of the job (loadPlan called straight from undoJob) fails - the source lock / close succeed
+    let reads51 = 0, failed51 = 0;
+    globalThis.__ak51keys = [];
+    globalThis.__kvsGetFail = (k) => { globalThis.__ak51keys.push(k); if (k !== srcKey) return false; reads51++; const st = new Error().stack || ''; const f = !/closeSource/.test(st) && /loadPlan[^\n]*\n[^\n]*undoJob/.test(st); if (f) failed51++; else globalThis.__ak51stack = st.split('\n').slice(1, 5).join(' | '); return f; };
+    let r51;
+    try { r51 = await e.h.runPlan({ planId: u.planId, whatWillHappen: u.card }, e.ctx).catch((x) => ({ threw: String(x) })); } finally { globalThis.__kvsGetFail = null; }
+    globalThis.__ak51r = JSON.stringify(r51 || null).slice(0, 300);
+    await go(e, u);
+    twin51 = it.comments.some((c) => c.id === hand); edited51 = it.comments.some((c) => c.id === mineC.id);
+    left51 = [e.jira.issues[0], e.jira.issues[2]].flatMap((i) => i.comments).length;
+    globalThis.__ak51 = { reads51, failed51, srcKey, keys: [...new Set(globalThis.__ak51keys)].join(' ') }; }
+  check('AK51 a failed read of the job never falls back to guessing: the hand-written twin and the edited job comment stay; the other two go', twin51 === true && edited51 === true && left51 === 0 && globalThis.__ak51.failed51 > 0, S({ twin51, edited51, left51, ...globalThis.__ak51, stack: globalThis.__ak51stack }));
+
+  // AK52 (#3) a job from before v31k24: its comment, then 49 other comments, then the user's same-text comment inside the
+  // job's time - 51 in all. Every comment is read: two same-text comments -> neither deleted, the item named.
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let both52, rec52;
+  { const realNow = Date.now; let tick = Date.now(); try {
+    Date.now = () => tick;
+    const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit twelve old' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx); legacy(p);
+    const it = e.jira.issues[0]; const job = it.comments.at(-1).id;
+    for (let k = 0; k < 49; k++) { tick += 1000; it.comments.push({ id: String(90000 + k), body: JSON.parse(cbody('other ' + k)).body, created: tick, author: 'other-9', properties: [] }); }
+    tick += 1000; await e.jira.request('/rest/api/3/issue/' + it.id + '/comment', { method: 'POST', body: cbody('Audit twelve old') }, 'user');
+    const hand = it.comments.at(-1).id;
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); const ur = await go(e, u); rec52 = (ur && ur.receipt) || '';
+    both52 = it.comments.some((c) => c.id === job) && it.comments.some((c) => c.id === hand);
+  } finally { Date.now = realNow; } }
+  check('AK52 two same-text comments 51 deep are both seen: neither is deleted, the item is named', both52 === true && /could not tell which one the job wrote/.test(rec52), S({ both52, rec52 }));
+
+  // AK53 (#4) the user made the job's comment bold without changing a word: that is an edit - left and named.
+  e = await v7Env(modulePath, { n: 2 }); e.jira.refuse.clear(); let kept53, rec53;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit twelve bold' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0]; const c = it.comments.at(-1); c.body = { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Audit twelve bold', marks: [{ type: 'strong' }] }] }] };
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); const ur = await go(e, u); rec53 = (ur && ur.receipt) || '';
+    kept53 = it.comments.some((x) => x.id === c.id) && !e.jira.issues[1].comments.length; }
+  check('AK53 a formatting-only edit (bold) counts as an edit: that comment is left and named, the other goes', kept53 === true && /1 was changed after the job/.test(rec53), S({ kept53, rec53 }));
+
+  // AK54 (#5) a stamped job comment under 2,050 newer comments: past Heavy Lifter's 2,000-comment read, the item is named as
+  // Heavy Lifter's own limit (never "Jira refused"), the job comment stays, the other one goes.
+  e = await v7Env(modulePath, { n: 2 }); e.jira.refuse.clear(); let rec54, kept54;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit twelve many' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0]; const job = it.comments.at(-1).id;
+    for (let k = 0; k < 2050; k++) it.comments.push({ id: String(100000 + k), body: JSON.parse(cbody('x')).body, created: Date.now() + 1000 + k, author: 'other-9', properties: [] });
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); const ur = await go(e, u); rec54 = (ur && ur.receipt) || '';
+    kept54 = it.comments.some((c) => c.id === job) && !e.jira.issues[1].comments.length; }
+  check('AK54 an item past the 2,000-comment read is named as Heavy Lifter\'s limit, not as Jira refusing', kept54 === true && new RegExp('more comments than Heavy Lifter reads on one item.*' + e.jira.issues[0].key).test(rec54) && !/Jira refused/.test(rec54), S({ kept54, rec54 }));
+
+  // ---- AK55-AK58: v31k27 (the thirteenth Codex audit, research/codex-audit13-full-20261214.md) ----
+  const stampedC = (p, text) => ({ id: String(200000 + Math.floor(Math.random() * 1e6)), body: JSON.parse(cbody(text)).body, created: Date.now() + 999999, author: 'user-1', properties: [{ key: 'heavy-lifter-job', value: { job: readP(p.planId).commentStamp } }] });
+  // AK55 (#1) FAC-1's post got no answer; 200 other comments; while the look-up pages, the lost post comes into view as the
+  // newest comment and one already-read comment is deleted (same total, no id twice). The job never posts a second copy.
+  e = await v7Env(modulePath, { n: 2 }); e.jira.refuse.clear(); e.jira.cfg.fail = { 'FAC-1': ['drop'] }; let copies55, left55;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit thirteen late' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues.find((i) => i.key === 'FAC-1');
+    for (let k = 0; k < 200; k++) it.comments.push({ id: String(110000 + k), body: JSON.parse(cbody('other ' + k)).body, created: Date.now() + 1000 + k, author: 'other-9', properties: [] });
+    const orig = e.jira.request; let done = false;
+    e.jira.request = async (q, o, m) => { const r = await orig(q, o, m); if (!done && q.includes('/issue/' + it.id + '/comment?') && /startAt=0\b/.test(q)) { done = true; it.comments.push(stampedC(p, 'Audit thirteen late')); it.comments.splice(it.comments.length - 2, 1); } return r; };
+    await e.h.continuePlan({ planId: p.planId }, e.ctx); e.jira.request = orig;
+    copies55 = it.comments.filter((c) => (c.properties || []).length).length;
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); await go(e, u);
+    left55 = e.jira.issues.flatMap((i) => i.comments).filter((c) => c.author !== 'other-9').length; }
+  check('AK55 a lost post that comes into view mid-read is found by the second read: one copy only, then undone', copies55 === 1 && left55 === 0, S({ copies55, left55 }));
+
+  // AK56 (#1) an item holds two copies carrying the job's stamp: undo removes both, never "undone" with one left.
+  e = await v7Env(modulePath, { n: 2 }); e.jira.refuse.clear(); let left56, rec56;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit thirteen copy' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    e.jira.issues[0].comments.push(stampedC(p, 'Audit thirteen copy'));
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); const ur = await go(e, u); rec56 = (ur && ur.receipt) || '';
+    left56 = e.jira.issues.flatMap((i) => i.comments).length; }
+  check('AK56 two copies with the job\'s stamp on one item: undo removes both and says so', left56 === 0 && /At least 3 comments carrying the job's stamp were removed/.test(rec56), S({ left56, rec56 }));
+
+  // AK57 (#2) undo skipped an item past the comment read limit; the other comments are cleared; asking to undo again works
+  // on that item - it is never answered "already undone".
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let again57, left57;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit thirteen again' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0];
+    for (let k = 0; k < 2050; k++) it.comments.push({ id: String(120000 + k), body: JSON.parse(cbody('x')).body, created: Date.now() + 1000 + k, author: 'other-9', properties: [] });
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); await go(e, u);
+    it.comments = it.comments.filter((c) => c.author !== 'other-9');
+    const u2 = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); again57 = u2;
+    if (u2 && u2.planId) await go(e, u2);
+    left57 = it.comments.length; }
+  check('AK57 an item skipped for too many comments can be undone later - never "already undone"', !/already undone/.test(JSON.stringify(again57 || {})) && left57 === 0, S({ left57, again57: JSON.stringify(again57 || {}).slice(0, 200) }));
+
+  // AK58 (#3) a job from before v31k24: the user made its comment bold without changing a word - left and named, not deleted.
+  e = await v7Env(modulePath, { n: 2 }); e.jira.refuse.clear(); let kept58, rec58;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit thirteen old bold' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx); legacy(p);
+    const it = e.jira.issues[0]; const c = it.comments.at(-1); c.body = { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Audit thirteen old bold', marks: [{ type: 'strong' }] }] }] };
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); const ur = await go(e, u); rec58 = (ur && ur.receipt) || '';
+    kept58 = it.comments.some((x) => x.id === c.id) && !e.jira.issues[1].comments.length; }
+  check('AK58 a formatting-only edit on a job from before v31k24 is left and named', kept58 === true && /1 was changed after the job/.test(rec58), S({ kept58, rec58 }));
+
+  // ---- AK59-AK60: v31k28 (the fourteenth Codex audit, research/codex-audit14-full-20261214.md) ----
+  // AK59 (#1) an item holds two copies with the job's stamp; deleting the second one fails once (503). The item is never
+  // counted as undone with a copy left: "continue" removes it, and the undo ends with none left.
+  e = await v7Env(modulePath, { n: 2 }); e.jira.refuse.clear(); let mid59, left59, rec59;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit fourteen fail' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0]; it.comments.push(stampedC(p, 'Audit fourteen fail'));
+    const orig = e.jira.request; let dels = 0;
+    e.jira.request = async (q, o, m) => { if (o && o.method === 'DELETE' && q.startsWith('/rest/api/3/issue/' + it.id + '/comment/') && ++dels === 2) return resp(503); return orig(q, o, m); };
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); const r1 = await e.h.runPlan({ planId: u.planId, whatWillHappen: u.card }, e.ctx);
+    mid59 = { finished: r1 && r1.finished, left: it.comments.length };
+    e.jira.request = orig; const rf59 = await go(e, u);
+    left59 = e.jira.issues.flatMap((i) => i.comments).length; rec59 = [r1 && r1.receipt, rf59 && rf59.receipt].filter(Boolean).join(' || '); }
+  check('AK59 a failed delete of a second copy: never finished with a copy left, ends with none left, and the receipt counts all 3 removed', (mid59.finished !== true || mid59.left === 0) && left59 === 0 && /At least 3 comments carrying the job's stamp were removed/.test(rec59), S({ mid59, left59, rec59 }));
+
+  // AK60 (#1) copies on one item, newest first: unedited, then one the user edited, then an older unedited one. Undo removes
+  // both unedited copies, keeps the edited one, and names the item as changed after the job.
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let left60, rec60;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit fourteen mix' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0];
+    const ed = stampedC(p, 'Audit fourteen mix'); ed.body = JSON.parse(cbody('Audit fourteen mix, edited')).body; ed.created = Date.now() + 5000; it.comments.push(ed);
+    const nw = stampedC(p, 'Audit fourteen mix'); nw.created = Date.now() + 9000; it.comments.push(nw);
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); const ur = await go(e, u); rec60 = (ur && ur.receipt) || '';
+    left60 = it.comments.map((c) => c.id === ed.id ? 'edited' : 'other'); }
+  check('AK60 unedited copies go, an edited copy stays and the item is named, and both removals are counted', left60.length === 1 && left60[0] === 'edited' && /1 was changed after the job/.test(rec60) && /At least 2 comments carrying the job's stamp were removed/.test(rec60), S({ left60, rec60 }));
+
+  // ---- AK61: v31k29 (the fifteenth Codex audit, research/codex-audit15-full-20261214.md) ----
+  // AK61 (#1) an item holds two copies; the second delete happens in Jira but its answer is lost. The next pass finds no
+  // copy there: the item counts as undone - never "no change by that job, so I left it alone".
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let left61, rec61;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit fifteen lost' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0]; it.comments.push(stampedC(p, 'Audit fifteen lost'));
+    const orig = e.jira.request; let dels = 0;
+    e.jira.request = async (q, o, m) => { const r = await orig(q, o, m); if (o && o.method === 'DELETE' && q.startsWith('/rest/api/3/issue/' + it.id + '/comment/') && ++dels === 2) throw new Error('socket hang up'); return r; };
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); await e.h.runPlan({ planId: u.planId, whatWillHappen: u.card }, e.ctx).catch(() => null);
+    e.jira.request = orig; const ur = await go(e, u); rec61 = (ur && ur.receipt) || '';
+    left61 = it.comments.length; }
+  check('AK61 a delete whose answer was lost: the next pass finds nothing - named "could not be confirmed", never counted undone and never "no change by that job"', left61 === 0 && /Undone: 0 of 1/.test(rec61) && /could not be confirmed as removed/.test(rec61) && !/no change by that job/.test(rec61), S({ left61, rec61 })); // v31k33: only Jira's own "deleted" answer counts (nineteenth Codex audit #2)
+  // ---- AK62-AK63: v31k31 (the seventeenth Codex audit, research/codex-audit17-full-20261214.md) ----
+  // AK62 (#1) a stamped job comment is edited by its user AFTER undo read the item's comment list and BEFORE the delete.
+  // The edit is kept, and the item is named as changed after the job - never erased and reported undone.
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let left62, rec62;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit seventeen race' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0]; const orig = e.jira.request; let undoing = false;
+    e.jira.request = async (q, o, m) => { const r = await orig(q, o, m); if (undoing && q.startsWith('/rest/api/3/issue/' + it.id + '/comment?')) for (const c of it.comments) c.body = JSON.parse(cbody('Audit seventeen race, my edit')).body; return r; };
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); undoing = true; const ur = await go(e, u); e.jira.request = orig; rec62 = (ur && ur.receipt) || '';
+    left62 = it.comments.map((c) => JSON.stringify(c.body)); }
+  check('AK62 an edit made between undo\'s read and its delete is kept and named, never erased', left62.length === 1 && /my edit/.test(left62[0]) && /changed after the job/.test(rec62), S({ left62, rec62 }));
+  // AK63 (#1) the same race on a job from before comment stamps (matched by text and time).
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let left63, rec63;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit seventeen old race' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx); legacy(p);
+    const it = e.jira.issues[0]; const orig = e.jira.request; let undoing = false;
+    e.jira.request = async (q, o, m) => { const r = await orig(q, o, m); if (undoing && q.startsWith('/rest/api/3/issue/' + it.id + '/comment?')) for (const c of it.comments) c.body = JSON.parse(cbody('Audit seventeen old race, my edit')).body; return r; };
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); undoing = true; const ur = await go(e, u); e.jira.request = orig; rec63 = (ur && ur.receipt) || '';
+    left63 = it.comments.map((c) => JSON.stringify(c.body)); }
+  check('AK63 the same race on an older (unstamped) job: the edit is kept and named', left63.length === 1 && /my edit/.test(left63[0]) && /changed after the job/.test(rec63), S({ left63, rec63 }));
+  // ---- AK64-AK67: v31k32 (the eighteenth Codex audit, research/codex-audit18-full-20261214.md) ----
+  // AK64 (#1) the job comment is listed, but reading it on its own answers 404 (Jira's answer for 'you may not see it' too).
+  // Never counted undone: the comment stays, and the receipt does not say Jira confirmed it.
+  const one = (it) => (q, o) => q.startsWith('/rest/api/3/issue/' + it.id + '/comment/') && !(o && o.method);
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let left64, rec64;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit eighteen hidden' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0]; const orig = e.jira.request; const isOne = one(it);
+    e.jira.request = async (q, o, m) => isOne(q, o) ? resp(404) : orig(q, o, m);
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); const ur = await go(e, u); e.jira.request = orig; rec64 = (ur && ur.receipt) || ''; left64 = it.comments.length; }
+  check('AK64 a stamped comment Jira answers 404 for on its own is never counted undone, and is named', left64 === 1 && !/Undone: 1 of 1/.test(rec64) && /could not be confirmed as removed/.test(rec64), S({ left64, rec64 }));
+  // AK65 (#1) the same on a job from before comment stamps.
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let left65, rec65;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit eighteen old hidden' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx); legacy(p);
+    const it = e.jira.issues[0]; const orig = e.jira.request; const isOne = one(it);
+    e.jira.request = async (q, o, m) => isOne(q, o) ? resp(404) : orig(q, o, m);
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); const ur = await go(e, u); e.jira.request = orig; rec65 = (ur && ur.receipt) || ''; left65 = it.comments.length; }
+  check('AK65 an older (unstamped) job comment Jira answers 404 for on its own is never counted undone, and is named', left65 === 1 && !/Undone: 1 of 1/.test(rec65) && /could not be confirmed as removed/.test(rec65), S({ left65, rec65 }));
+  // AK66 (#2) the re-read fails (503) before any delete; then the comment is hidden from the list too. The next pass must
+  // not credit an earlier 'cleanup' that never sent a delete.
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let left66, rec66, dels66 = 0;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit eighteen failed read' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0]; const orig = e.jira.request; const isOne = one(it); let phase = 1;
+    e.jira.request = async (q, o, m) => {
+      if (o && o.method === 'DELETE') dels66++;
+      if (isOne(q, o)) return phase === 1 ? resp(503) : resp(404);
+      const r = await orig(q, o, m);
+      if (phase === 2 && q.startsWith('/rest/api/3/issue/' + it.id + '/comment?')) { const b = await r.json(); return resp(200, { ...b, total: 0, comments: [] }); }
+      return r; };
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); const r1 = await e.h.runPlan({ planId: u.planId, whatWillHappen: u.card }, e.ctx);
+    phase = 2; const ur = await go(e, u); e.jira.request = orig; rec66 = [r1 && r1.receipt, ur && ur.receipt].filter(Boolean).join(' || '); left66 = it.comments.length; }
+  check('AK66 a failed re-read sends no delete, and a comment hidden later is not counted undone', left66 === 1 && dels66 === 0 && !/Undone: 1 of 1/.test(rec66), S({ left66, dels66, rec66 }));
+  // AK67 (#3) the re-read takes 26 s: no delete starts past the 25 s budget in that call; 'continue' finishes it.
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let mid67, left67;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit eighteen slow read' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0]; const orig = e.jira.request; const isOne = one(it); const realNow = Date.now; let skew = 0, slowOnce = true;
+    Date.now = () => realNow() + skew;
+    try {
+      e.jira.request = async (q, o, m) => { const r = await orig(q, o, m); if (slowOnce && isOne(q, o)) { slowOnce = false; skew += 26000; } return r; };
+      const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); await e.h.runPlan({ planId: u.planId, whatWillHappen: u.card }, e.ctx);
+      mid67 = it.comments.length; await go(e, u); left67 = it.comments.length;
+    } finally { Date.now = realNow; e.jira.request = orig; } }
+  check('AK67 no delete starts after the 25 s budget is spent; continue removes it', mid67 === 1 && left67 === 0, S({ mid67, left67 }));
+  // ---- AK68-AK72: v31k33 (the nineteenth Codex audit, research/codex-audit19-full-20261214.md) ----
+  // AK68 (#1) the re-read is fine, then the DELETE answers 404 WITHOUT deleting (Jira's answer for "you may not see it").
+  const delOne = (it) => (q, o) => q.startsWith('/rest/api/3/issue/' + it.id + '/comment/') && o && o.method === 'DELETE';
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let left68, rec68;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit nineteen delete 404' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0]; const orig = e.jira.request; const isDel = delOne(it);
+    e.jira.request = async (q, o, m) => isDel(q, o) ? resp(404) : orig(q, o, m);
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); const ur = await go(e, u); e.jira.request = orig; rec68 = (ur && ur.receipt) || ''; left68 = it.comments.length; }
+  check('AK68 a stamped comment whose DELETE answers 404 without deleting is never counted undone, and is named', left68 === 1 && !/Undone: 1 of 1/.test(rec68) && !/At least 1/.test(rec68) && /could not be confirmed as removed/.test(rec68), S({ left68, rec68 }));
+  // AK69 (#1) the same on a job from before comment stamps.
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let left69, rec69;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit nineteen old delete 404' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx); legacy(p);
+    const it = e.jira.issues[0]; const orig = e.jira.request; const isDel = delOne(it);
+    e.jira.request = async (q, o, m) => isDel(q, o) ? resp(404) : orig(q, o, m);
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); const ur = await go(e, u); e.jira.request = orig; rec69 = (ur && ur.receipt) || ''; left69 = it.comments.length; }
+  check('AK69 an older-job comment whose DELETE answers 404 without deleting is never counted undone, and is named', left69 === 1 && !/Undone: 1 of 1/.test(rec69) && /could not be confirmed as removed/.test(rec69), S({ left69, rec69 }));
+  // AK70 (#2) the DELETE fails (503, nothing deleted); then the comment is hidden from the list and from a direct read.
+  // "Nothing left" is not proof: never counted undone.
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let left70, rec70;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit nineteen failed delete' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0]; const orig = e.jira.request; const isDel = delOne(it); const isOne = one(it); let phase = 1;
+    e.jira.request = async (q, o, m) => {
+      if (phase === 1 && isDel(q, o)) return resp(503);
+      if (phase === 2 && isOne(q, o)) return resp(404);
+      const r = await orig(q, o, m);
+      if (phase === 2 && q.startsWith('/rest/api/3/issue/' + it.id + '/comment?')) { const b = await r.json(); return resp(200, { ...b, total: 0, comments: [] }); }
+      return r; };
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); const r1 = await e.h.runPlan({ planId: u.planId, whatWillHappen: u.card }, e.ctx);
+    phase = 2; const ur = await go(e, u); e.jira.request = orig; rec70 = [r1 && r1.receipt, ur && ur.receipt].filter(Boolean).join(' || '); left70 = it.comments.length; }
+  check('AK70 a failed DELETE then a hidden comment is never counted undone, and is named', left70 === 1 && !/Undone: 1 of 1/.test(rec70) && /could not be confirmed as removed/.test(rec70), S({ left70, rec70 }));
+  // AK71 (#3) two stamped copies: the first is deleted (Jira says so), the second answers 404 on its re-read. The receipt
+  // counts the one removal and names the item - it never says nothing was deleted there.
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let left71, rec71;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit nineteen partial' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0]; it.comments.push(stampedC(p, 'Audit nineteen partial'));
+    const orig = e.jira.request; const isOne = one(it); let gets = 0;
+    e.jira.request = async (q, o, m) => (isOne(q, o) && ++gets === 2) ? resp(404) : orig(q, o, m);
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); const ur = await go(e, u); e.jira.request = orig; rec71 = (ur && ur.receipt) || ''; left71 = it.comments.length; }
+  check('AK71 a partial removal is counted and the item named, never "deleted nothing"', left71 === 1 && /At least 1 comments carrying the job's stamp were removed/.test(rec71) && /could not be confirmed as removed/.test(rec71) && !/deleted nothing/.test(rec71) && !/Undone: 1 of 1/.test(rec71), S({ left71, rec71 }));
+  // AK72 (#4) an older-job comment whose re-read takes 26 s: no DELETE in that call; "continue" removes it.
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let mid72, left72;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit nineteen old slow' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx); legacy(p);
+    const it = e.jira.issues[0]; const orig = e.jira.request; const isOne = one(it); const realNow = Date.now; let skew = 0, slowOnce = true;
+    Date.now = () => realNow() + skew;
+    try {
+      e.jira.request = async (q, o, m) => { const r = await orig(q, o, m); if (slowOnce && isOne(q, o)) { slowOnce = false; skew += 26000; } return r; };
+      const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); await e.h.runPlan({ planId: u.planId, whatWillHappen: u.card }, e.ctx);
+      mid72 = it.comments.length; await go(e, u); left72 = it.comments.length;
+    } finally { Date.now = realNow; e.jira.request = orig; } }
+  check('AK72 an older-job undo starts no DELETE after the 25 s budget; continue removes it', mid72 === 1 && left72 === 0, S({ mid72, left72 }));
+  // ---- AK73-AK76: v31k34 (the twentieth Codex audit, research/codex-audit20-full-20261214.md) ----
+  // AK73 (#1) two stamped copies: Jira deletes the first but the answer is lost; the next pass removes the second with a
+  // 204. The first delete was never confirmed, so the item is never counted undone - it is named.
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let left73, rec73;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit twenty lost first' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0]; it.comments.push(stampedC(p, 'Audit twenty lost first'));
+    const orig = e.jira.request; let dels = 0;
+    e.jira.request = async (q, o, m) => { const r = await orig(q, o, m); if (delOne(it)(q, o) && ++dels === 1) throw new Error('socket hang up'); return r; };
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); await e.h.runPlan({ planId: u.planId, whatWillHappen: u.card }, e.ctx).catch(() => null);
+    e.jira.request = orig; const ur = await go(e, u); rec73 = (ur && ur.receipt) || ''; left73 = it.comments.length; }
+  check('AK73 a lost first delete is not hidden by a confirmed second one: never "Undone: 1 of 1", named', left73 === 0 && /Undone: 0 of 1/.test(rec73) && /could not be confirmed as removed/.test(rec73), S({ left73, rec73 }));
+  // AK74 (#2) a work-log undo whose DELETE answers 404 without deleting: never counted undone, named.
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let left74, rec74;
+  { const lp = await e.h.bulkLogWork({ jql: 'project = FAC', timeSpent: '1h' }, e.ctx); await e.h.bulkLogWork({ planId: lp.planId, dryRun: 'false' }, e.ctx);
+    const it = e.jira.issues[0]; const orig = e.jira.request;
+    e.jira.request = async (q, o, m) => (o && o.method === 'DELETE' && q.startsWith('/rest/api/3/issue/' + it.id + '/worklog/')) ? resp(404) : orig(q, o, m);
+    const u = await e.h.planUndoJob({ fromPlanId: lp.planId }, e.ctx); const ur = await go(e, u); e.jira.request = orig; rec74 = (ur && ur.receipt) || ''; left74 = (it.worklogs || []).length; }
+  check('AK74 a work log whose DELETE answers 404 is never counted undone, and is named', left74 === 1 && /Undone: 0 of 1/.test(rec74) && /could not be confirmed as removed/.test(rec74) && /work log/.test(rec74), S({ left74, rec74 }));
+  // AK75 (#2) a link undo whose DELETE answers 404 without deleting: never counted undone, named.
+  e = await v7Env(modulePath, { n: 2 }); e.jira.refuse.clear(); let rec75, done75;
+  { const lp = await e.h.planLink({ jql: 'project = FAC', linkType: 'blocks', target: 'FAC-1' }, e.ctx); await go(e, lp);
+    const orig = e.jira.request;
+    e.jira.request = async (q, o, m) => (o && o.method === 'DELETE' && q.startsWith('/rest/api/3/issueLink/')) ? resp(404) : orig(q, o, m);
+    const u = await e.h.planUndoJob({ fromPlanId: lp.planId }, e.ctx); const ur = await go(e, u); e.jira.request = orig; rec75 = (ur && ur.receipt) || ''; done75 = ur && ur.undone; }
+  check('AK75 a link whose DELETE answers 404 is never counted undone, and is named', done75 === 0 && /could not be confirmed as removed/.test(rec75) && /link/.test(rec75), S({ done75, rec75 }));
+  // AK76 (#3) asking to put back the "changed later" ones after an undo that left an item unconfirmed: never "left nothing out".
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let pb76;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit twenty put back' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0]; const orig = e.jira.request; const isDel = delOne(it);
+    e.jira.request = async (q, o, m) => isDel(q, o) ? resp(404) : orig(q, o, m);
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); await go(e, u); e.jira.request = orig;
+    const pb = await e.h.planUndoJob({ fromPlanId: u.planId, putBackChangedLater: 'true' }, e.ctx); pb76 = JSON.stringify(pb || {}); }
+  check('AK76 put-back after an unconfirmed removal names it, never "left nothing out"', !/left nothing out/.test(pb76) && /could not be confirmed as removed/.test(pb76) && /FAC-1/.test(pb76), S({ pb76 }));
+  // ---- AK77-AK78: v31k35 (found while checking the twentieth audit's question 1: a call killed mid-batch) ----
+  // AK77 a call dies mid-batch after Jira deleted one of two stamped copies (the answer never recorded); the next pass
+  // removes the other copy with a 204. Never "Undone: 1 of 1": named.
+  const killMid = (u, ref) => { const k = `plan:${u.planId.split('.')[0]}`; const st = JSON.parse(globalThis.__kvsStore.get(k)); st.inflight = [String(ref)]; st.pos = 1; globalThis.__kvsStore.set(k, JSON.stringify(st)); };
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let left77, rec77;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Killed mid batch' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0]; it.comments.push(stampedC(p, 'Killed mid batch'));
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx);
+    it.comments.shift(); killMid(u, it.id); // the dead call's delete went through in Jira
+    const ur = await go(e, u); rec77 = (ur && ur.receipt) || ''; left77 = it.comments.length; }
+  check('AK77 a call killed mid-batch: a later confirmed delete never makes the item "Undone", it is named', left77 === 0 && /Undone: 0 of 1/.test(rec77) && /could not be confirmed as removed/.test(rec77), S({ left77, rec77 }));
+  // AK78 the same with one copy: the next pass finds nothing - named, never "no change by that job".
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let left78, rec78;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Killed single' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0]; const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx);
+    it.comments.length = 0; killMid(u, it.id);
+    const ur = await go(e, u); rec78 = (ur && ur.receipt) || ''; left78 = it.comments.length; }
+  check('AK78 a call killed after removing the only copy: named "could not be confirmed", never "no change by that job"', left78 === 0 && /could not be confirmed as removed/.test(rec78) && !/no change by that job/.test(rec78) && !/Undone: 1 of 1/.test(rec78), S({ left78, rec78 }));
+  // ---- AK79-AK80: v31k36 (the twenty-first Codex audit, research/codex-audit21-full-20261215.md) ----
+  // AK79 (#2) undo 1: copy A is deleted but the answer is lost, copy B answers 404 without being deleted - named. A FRESH
+  // undo then removes B with a 204: A's delete was still never answered, so the item is never counted undone.
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let left79, rec79;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit twentyone fresh' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0]; it.comments.push(stampedC(p, 'Audit twentyone fresh'));
+    const orig = e.jira.request; let dels = 0; const isDel = delOne(it);
+    e.jira.request = async (q, o, m) => { if (isDel(q, o)) { dels++; if (dels === 1) { await orig(q, o, m); throw new Error('socket hang up'); } return resp(404); } return orig(q, o, m); };
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); await e.h.runPlan({ planId: u.planId, whatWillHappen: u.card }, e.ctx).catch(() => null); await go(e, u);
+    e.jira.request = orig;
+    const u2 = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); const ur = await go(e, u2); rec79 = (ur && ur.receipt) || JSON.stringify(u2); left79 = it.comments.length; }
+  check('AK79 a fresh undo keeps what the earlier undo could not confirm: never "Undone: 1 of 1"', left79 === 0 && /Undone: 0 of 1/.test(rec79) && /could not be confirmed as removed/.test(rec79), S({ left79, rec79 }));
+  // AK80 (#3) copy A deleted with its answer lost; copy B is edited before the next pass. Both facts are named.
+  e = await v7Env(modulePath, { n: 1 }); e.jira.refuse.clear(); let left80, rec80;
+  { const p = await e.h.planComment({ jql: 'project = FAC', text: 'Audit twentyone edited' }, e.ctx); await e.h.runPlan({ planId: p.planId, whatWillHappen: p.card }, e.ctx);
+    const it = e.jira.issues[0]; it.comments.push(stampedC(p, 'Audit twentyone edited'));
+    const orig = e.jira.request; let dels = 0;
+    // the answer to A's delete is lost, and at that moment someone edits B
+    e.jira.request = async (q, o, m) => { const r = await orig(q, o, m); if (delOne(it)(q, o) && ++dels === 1) { it.comments[it.comments.length - 1].body = { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Edited by hand' }] }] }; throw new Error('socket hang up'); } return r; };
+    const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); await e.h.runPlan({ planId: u.planId, whatWillHappen: u.card }, e.ctx).catch(() => null);
+    e.jira.request = orig; const ur = await go(e, u); rec80 = (ur && ur.receipt) || ''; left80 = it.comments.length; }
+  check('AK80 a lost delete plus an edited copy: the item is named as unconfirmed AND as changed after the job', left80 === 1 && /Undone: 0 of 1/.test(rec80) && /could not be confirmed as removed/.test(rec80) && /changed after the job/.test(rec80), S({ left80, rec80 }));
   return results;
 }
 
@@ -2794,7 +3827,7 @@ async function runCodexSuite(modulePath) {
 
   // CX36 v29l: the optional lock scan stops at the planning deadline - planning still answers with a plan (items stay
   // safe: each is checked one by one when the job runs). CONTROL: 'scan-ignores-deadline' must FAIL CX36.
-  globalThis.__HL_PLAN_SCAN_MS = 1;
+  globalThis.__HL_PLAN_SCAN_MS = -1000; // already past at the first check: a 1 ms deadline raced on fast runs (v31k22b CX36)
   e = await v7Env(modulePath, { n: 3 });
   const p36 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'x36' }, e.ctx);
   delete globalThis.__HL_PLAN_SCAN_MS;
@@ -2841,7 +3874,7 @@ async function runCodexSuite(modulePath) {
   e.jira.cfg.editmetaDelayMs = 300;
   const a40 = await e.h.planAddLabel({ jql: 'project = FAC AND status = "Closed"', label: 'x40' }, e.ctx);
   delete e.jira.cfg.editmetaDelayMs;
-  globalThis.__HL_PLAN_SCAN_MS = 1;
+  globalThis.__HL_PLAN_SCAN_MS = -1000; // already past (see CX36)
   e = await v7Env(modulePath, { n: 3 });
   const b40 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'L'.repeat(200) }, e.ctx);
   delete globalThis.__HL_PLAN_SCAN_MS;
@@ -2860,7 +3893,7 @@ async function runCodexSuite(modulePath) {
   if (p41 && p41.planId) await go(e, p41);
   const l41 = await e.h.listJobs();
   const j41 = ((l41 && l41.jobs) || []).find((j) => j.planId === short(p41)) || {};
-  globalThis.__HL_PLAN_SCAN_MS = 1;
+  globalThis.__HL_PLAN_SCAN_MS = -1000; // already past (see CX36)
   e = await v7Env(modulePath, { n: 3 });
   const q41 = await e.h.planAddLabel({ jql: 'project = FAC', label: 'y41' }, e.ctx);
   delete globalThis.__HL_PLAN_SCAN_MS;
@@ -3707,7 +4740,11 @@ async function runOneCardSuite(modulePath) {
   check('RP5 text edit and its undo both run through run-plan (3 retitled, then all 3 back)', mid === 'New title,New title,New title' && e.jira.issues.every((i) => i.summary === 's') && ru5.undone === 3, `mid=${mid} u=${S(u5)} ru=${S(ru5)}`);
 
   // RP6 an accepted, finished job: continue-plan just reports it (no new card needed, nothing re-done).
-  const c6 = await e.h.continuePlan({ planId: p5.planId }, e.ctx);
+  // v31k15: its own job, never undone (an UNDONE job is refused forward on purpose; UX1 tests that).
+  e = await v7Env(modulePath, { n: 3 });
+  const p6 = await e.h.planEditText({ jql: 'project = FAC', field: 'summary', op: 'set', text: 'New title' }, e.ctx);
+  await go(e, p6);
+  const c6 = await e.h.continuePlan({ planId: p6.planId }, e.ctx);
   check('RP6 continue-plan on an accepted job is allowed (reports alreadyDone)', c6.alreadyDone === true && !c6.blocked, S(c6));
 
   // RP7 a PERMANENT delete still needs the user's own typed words; run-plan never fills them in.
@@ -3790,7 +4827,7 @@ async function runReview3Suite(modulePath) {
   plan = await e.h.bulkCreate({ project: 'FAC', items: Array.from({ length: 10 }, (_, i) => `Order part ${i + 1}`).join('\n') }, e.ctx);
   e.jira.cfg.create502 = true;
   await e.h.bulkCreate({ planId: plan.planId, dryRun: 'false' }, e.ctx);
-  { const k = 'plan:' + plan.planId.split('.')[0]; const s0 = JSON.parse(globalThis.__kvsStore.get(k)); s0.inflightAt = Date.now() - 120000; s0.leaseUntil = 0; globalThis.__kvsStore.set(k, JSON.stringify(s0)); { const L = 'lock:' + plan.planId.split('.')[0]; if (globalThis.__kvsStore.has(L)) globalThis.__kvsStore.set(L, JSON.stringify(Date.now() - 1)); } }
+  { const k = 'plan:' + plan.planId.split('.')[0]; const s0 = JSON.parse(globalThis.__kvsStore.get(k)); s0.inflightAt = Date.now() - 20 * 60000; s0.leaseUntil = 0; globalThis.__kvsStore.set(k, JSON.stringify(s0)); { const L = 'lock:' + plan.planId.split('.')[0]; if (globalThis.__kvsStore.has(L)) globalThis.__kvsStore.set(L, JSON.stringify(Date.now() - 1)); } }
   let r = await until(() => e.h.bulkCreate({ planId: plan.planId, dryRun: 'false' }, e.ctx));
   check('RV4 a 502 after Jira created the batch: no blind retry - exactly 10 items, finished', made(e).length === 10 && r.finished === true, `n=${made(e).length} r=${S(r)}`);
 
@@ -3858,7 +4895,10 @@ async function runReview3Suite(modulePath) {
   await new Promise((res) => setTimeout(res, 300));
   expireLease(plan.planId);
   ({ up, ur } = await undo(e, plan.planId));
-  check('RV11 undo of a create job with an unconfirmed batch: asks to continue first, removes nothing', /not confirmed yet/.test(up.ask || '') && !up.planId && made(e).every((i) => !i.archived), S(up));
+  // v31k21: undo settles the unconfirmed batch itself by the job's stamp (never by creating more): it either says it is
+  // still checking (and removes nothing), or - once Jira's search lists them - undoes EVERY item Jira made (all 70, none
+  // half-undone) and no item is ever created twice.
+  check('RV11 undo of a create job with an unconfirmed batch: settles it first (never by creating more); never half-undone', made(e).length === 70 && ((/not confirmed yet|Checking what Jira already made/.test(up.ask || '') && !up.planId && made(e).every((i) => !i.archived)) || (up.planId && /remove the 70 work items/.test(up.plan || '') && made(e).every((i) => i.archived))), S({ up: up.plan || up.ask, made: made(e).length, archived: made(e).filter((i) => i.archived).length }));
 
   // RV12 (F12) component put-back preview says what will happen ("remove component Web, others stay").
   e = await v7Env(modulePath, { n: 4 });
@@ -3940,13 +4980,19 @@ try {
     ['remaining-full-count', '    const remaining = await countUpTo(needsJql(plan, plan.skipKeys || []), inFlight.size + BULK_MIN + 1);', '    const remaining = (await exactCount(needsJql(plan, plan.skipKeys || []))).count;', 'B8'],
     ['emails-on', 'sendBulkNotification: false', 'sendBulkNotification: true', 'B1'],
     ['lock-line-dropped', '  if (plan.lockedCount || plan.lockedUnknown) line += ', '  if (false) line += ', 'K3'],
-    ['no-inflight-dedupe-bulk', '.filter((id) => !inFlight.has(id))', '.filter(() => true)', 'D3'],
+    ['no-inflight-dedupe-bulk', '.filter((id) => !inFlight.has(id) && !(plan.bulkErr', '.filter((id) => true && !(plan.bulkErr', 'D3'],
     ['no-fallback', 'if (Date.now() - startedAt < CHUNK_MS - 1500) { const c = await runChunk(plan, startedAt, inFlight, running > 0); edited = c.edited; confirmedKeys = c.keys; }', '', 'B4'],
     ['receipt-ignores-confirmed', 'verifiedReceipt(plan, startedAt + 17000, confirmedKeys)', 'verifiedReceipt(plan, startedAt + 17000)', 'L3'],
     ['no-inflight-filter-chunks', 'const page = raw.filter((i) => !inFlight.has(String(i.id)));', 'const page = raw;', 'D1'],
     ['task-cap-raised', 'const BULK_MAX_TASKS = 4;', 'const BULK_MAX_TASKS = 9;', 'B6'],
     ['no-lag-memory', 'needsJql(plan, [...(plan.skipKeys || []), ...doneHere])', 'needsJql(plan, [...(plan.skipKeys || [])])', 'L1'],
     ['no-lock-scan', 'draft.lockedClauses = scan.locked.map((l) => l.clause);', 'draft.lockedClauses = [];', 'K1'],
+    ['generic-error-as-refusal', "          if (generic && plan.kind !== 'delete') {", '          if (false) {', 'B12'],
+    ['bulk-errored-resent', "!inFlight.has(id) && !(plan.bulkErr && id in plan.bulkErr))", '!inFlight.has(id))', 'B12b'],
+    ['no-list-task-unrecorded', "for (const id of (listed ? q.processedAccessibleIssues : (t.ids || [])))", "for (const id of (listed ? q.processedAccessibleIssues : []))", 'B15'],
+    ['failed-check-not-running', 'if (silent < 14 * 24 * 3600 * 1000) { running++; continue; }', 'if (silent < 14 * 24 * 3600 * 1000) { continue; }', 'B13'],
+    ['open-task-already-undone', '!leftBehind && !tasksOpen && !changedSince && prev.status', '!leftBehind && !changedSince && prev.status', 'B14'],
+
     ['stores-account-id', "status: 'planned', createdAt:", "status: 'planned', requestedBy: accountId, createdAt:", 'P1']
   ];
   for (const c of bulkControls) {
@@ -3973,17 +5019,18 @@ try {
   wControls = [
     ['newest-entry-is-the-jobs', [['const idx = entries.findLastIndex(ours);', 'const idx = entries.findIndex(ours);']], 'W1'],
     ['undo-skips-task-poll', [['if ((src.tasks || []).length) {\n      const stillRunning', 'if (false) {\n      const stillRunning']], 'W2'],
-    ['record-saved-after-recheck', [['    plan.lastAppliedAt = Date.now();\n    await flushChanged(planKey(planId), plan);\n    await savePlan(planId, plan);\n    // Only wait', '    // Only wait'], ['    catch (e) { r = {', '    catch (e) { plan.lastAppliedAt = Date.now(); throw e; r = {'], ['    plan.leaseUntil = 0;\n    plan.lastReceipt = r; // stored with the plan (the job page and later status reads need it)\n    await savePlan(planId, plan);', '    plan.leaseUntil = 0;\n    plan.lastReceipt = r; // stored with the plan (the job page and later status reads need it)\n    plan.lastAppliedAt = Date.now(); await flushChanged(planKey(planId), plan);\n    await savePlan(planId, plan);']], 'W3'],
+    ['record-saved-after-recheck', [["    if (edited > 0 || !plan.lastAppliedAt) plan.lastAppliedAt = Date.now(); // v31k19 (fifth Codex audit #4): after the first call, only a call that changed items moves the job's end\n    await flushChanged(planKey(planId), plan);\n    await savePlan(planId, plan);\n    // Only wait", '    // Only wait'], ['    catch (e) { r = {', '    catch (e) { plan.lastAppliedAt = Date.now(); throw e; r = {'], ['    plan.leaseUntil = 0;\n    plan.lastReceipt = r; // stored with the plan (the job page and later status reads need it)\n    await savePlan(planId, plan);', '    plan.leaseUntil = 0;\n    plan.lastReceipt = r; // stored with the plan (the job page and later status reads need it)\n    plan.lastAppliedAt = Date.now(); await flushChanged(planKey(planId), plan);\n    await savePlan(planId, plan);']], 'W3'],
     ['one-failure-sinks-batch', [["} catch (e) { return { x, r: 'retry:network' }; } // one item failing", "} catch (e) { throw e; } // one item failing"]], 'W4'],
     ['own-reversal-read-as-changed-later', [['  if (isRevertTo(src, newest.it, before)) return { already: true, before };', '']], 'W5'],
     ['undo-not-tracked-in-flight', [['      plan.inflight = refsBatch.map(String);\n', '']], 'W5'],
-    ['windows-breaks-kept', [[".replace(/\\r\\n?/g, '\\n').trim(); // one line-break style", ".trim(); // one line-break style"], ["const want = String(src.text).replace(/\\r\\n?/g, '\\n').trim();", 'const want = String(src.text).trim();'], [".replace(/\\r\\n?/g, '\\n') === want", ' === want']], 'W6'],
+    ['windows-breaks-kept', [[".replace(/\\r\\n?/g, '\\n').trim(); // one line-break style", ".trim(); // one line-break style"], ["const want = String(src.text).replace(/\\r\\n?/g, '\\n').trim();", 'const want = String(src.text).trim();'], [".replace(/\\r\\n?/g, '\\n') === want", ' === want']], 'W6b'], // v31k29b: stamped undo compares bodies built by adf(), which already splits CRLF - only the older text-matched undo needs this rule
     ['undo-twice-allowed', [['    if (src.undoPlanId) {', '    if (false) {']], 'W7'],
     ['stuck-retried-forever', [['if (plan.rechecks[k] >= 3) plan.stuck.push(k); else again.push(k);', 'again.push(k);']], 'W8'],
     ['finished-reads-as-success', [['  const couldNot = (r.refusedByJira || 0) + (r.stuck || 0) + (r.unreadable || 0) + ((plan.noStatusId || []).length) + ((plan.source || {}).outside ? 0 : (r.notChangedByJob || 0));', '  const couldNot = 0;']], 'W9'],
     ['kept-on-purpose-unsaid', [['  const keptOnPurpose = r.changedLater || 0;', '  const keptOnPurpose = 0;']], 'W9b'],
     ['kept-called-failure', [['  const couldNot = (r.refusedByJira || 0) + (r.stuck || 0)', '  const couldNot = (r.changedLater || 0) + (r.refusedByJira || 0) + (r.stuck || 0)']], 'W9b'],
-    ['not-ours-called-undone', [[' + (prev.notOurs || 0)); // v29l', '); // v29l']], 'W9c'],
+    ['not-ours-called-undone', [[' + (prev.notOurs || 0) + (prev.ambiguous', ' + (prev.ambiguous']], 'W9c'],
+    ['stopped-undo-stuck-in-progress', [["      if (prev && workLeft && (prev.leaseUntil || 0) > Date.now() && prev.status !== 'planned') return", "      if (prev && workLeft && prev.status !== 'planned') return"]], 'W9d'],
     ['archive-batch-not-requeued', [['  if ((plan.inflight || []).length) { plan.retry = [...new Set([...(plan.retry || []), ...plan.inflight])]; plan.inflight = []; }', '']], 'W10']
   ];
   for (const c of wControls) {
@@ -4001,8 +5048,8 @@ try {
     ['app-name-stored', [["[o.x.key]: true };", "[o.x.key]: String(o.by.displayName || '') };"]], 'X4'],
     ['force-ignored', [['  if (force) return { before }; // the user saw who changed it', '  // the user saw who changed it']], 'X5'],
     ['no-nearest', [["  if (!route2) { await noteNearest(plan, key, list, String((plan.value || {}).name || want)); return 'refused:no-path'; }", "  if (!route2) return 'refused:no-path';"]], 'X8'],
-    ['retry-dead-end', [["      if (prev && workLeft && prev.status !== 'planned') return", "      if (prev && prev.status !== 'planned') return"]], 'X9'],
-    ['preview-stored', [["force: true, sourceKind: undoPlan.sourceKind, source: s,", "force: true, sourceKind: undoPlan.sourceKind, source: s, preview: lines,"]], 'X5b']
+    ['retry-dead-end', [["      if (prev && workLeft && (prev.leaseUntil || 0) > Date.now() && prev.status !== 'planned') return", "      if (prev && prev.status !== 'planned') return"]], 'X9'],
+    ['preview-stored', [["srcChunks: undoPlan.srcChunks } : {}), sourceKind: undoPlan.sourceKind, source: s,", "srcChunks: undoPlan.srcChunks } : {}), sourceKind: undoPlan.sourceKind, source: s, preview: lines,"]], 'X5b']
   ];
   for (const c of xControls) {
     const res = await inChild('runNextStepSuite', mutantMany('x-' + c[0], c[1]));
@@ -4014,7 +5061,7 @@ try {
     ['no-duplicate-check', [["const dupe = String(payload.createDuplicates || '').toLowerCase() === 'true' ?", "const dupe = true ?"]], 'C2'],
     ['required-not-checked', [['    if (missing.length) return { ask:', '    if (false) return { ask:']], 'C3'],
     ['no-stamp-recovery', [['  const want = new Set(lines.map(Number)); const hits = new Map();', '  const want = new Set(lines.map(Number)); const hits = new Map(); return hits;']], 'C4'],
-    ['no-settle-wait', [['const STAMP_SETTLE_MS = 90000;', 'const STAMP_SETTLE_MS = 0;']], 'C4b'],
+    ['no-settle-wait', [['const STAMP_SETTLE_MS = 15 * 60 * 1000;', 'const STAMP_SETTLE_MS = 0;']], 'C4b'],
     ['receipt-by-search', [['  let exist = 0;\n  for (let i = 0; i < ids.length; i += 100) {', '  let exist = ids.length ? await countExisting(ids) : 0;\n  for (let i = ids.length; i < ids.length; i += 100) {']], 'C10'],
     ['refusal-hidden', [["  if ((plan.refused || []).length) line += ` Jira refused", "  if (false) line += ` Jira refused"]], 'C5'],
     ['busy-not-retried', [["      if (res.status === 429) { plan.retry = [...new Set([...(plan.retry || []), ...sentIdx])]; plan.inflight = []; await savePlan(rand, plan); break; }", "      if (res.status === 429) { for (const i of sentIdx) addRefusal(plan, 'refused', i, 'refused:not-allowed'); plan.inflight = []; await savePlan(rand, plan); continue; }"]], 'C6'],
@@ -4042,7 +5089,7 @@ try {
   }
   gReal = await inChild('runRelateSuite', makeSandbox('real-g'));
   gControls = [
-    ['lost-worklog-posted-again', [["const there = kind === 'worklog' ? await worklogAlreadyThere(plan, id, me) : await commentAlreadyThere(plan, id, me);", "const there = kind === 'worklog' ? false : await commentAlreadyThere(plan, id, me);"]], 'G2'],
+    ['lost-worklog-posted-again', [["try { there = kind === 'worklog' ? await worklogAlreadyThere(plan, id, me) : await commentAlreadyThere(plan, id, me); }", "try { there = kind === 'worklog' ? false : await commentAlreadyThere(plan, id, me); }"]], 'G2'],
     ['worklog-undo-any-entry', [["  const w = ((await r.json()).worklogs || []).find((x) => (!me || (x.author || {}).accountId === me) && Date.parse(x.started) === Date.parse(src.started));", "  const w = ((await r.json()).worklogs || [])[0];"]], 'G3'],
     ['link-no-precheck', [["      if (links.some((l) => linkMatches(plan, l))) return 'ok-already';", ""]], 'G4'],
     ['link-direction-by-name', [["      const body = plan.dir === 'outward' ? { type: { name: plan.linkType }, inwardIssue: { id: String(id) }, outwardIssue: { key: plan.target } }", "      const body = plan.dir !== 'outward' ? { type: { name: plan.linkType }, inwardIssue: { id: String(id) }, outwardIssue: { key: plan.target } }"]], 'G5'],
@@ -4078,7 +5125,7 @@ try {
     ['names-stored', [['    await saveItems(rand, stored);', '    await saveItems(rand, lines);']], 'RV8'],
     ['optional-values-dropped', [['    if (!f.required && !gk) continue;', '    if (!f.required) continue;']], 'RV9'],
     ['crash-to-user', [['  } catch (e) {\n    // Never throw at the user', '  } catch (e) { throw e;\n    // Never throw at the user']], 'RV10'],
-    ['undo-half-a-create', [["      if ((src.inflight || []).length || src.settling || (src.retry || []).length) return { ask:", "      if (false) return { ask:"]], 'RV11'],
+    ['undo-half-a-create', [["    if (src.kind === 'create' && ((src.inflight || []).length || src.settling)) {", '    if (false) {']], 'RV11'],
     ['preview-back-to-empty', [["      : ['component', 'fixversion'].includes(src.kind) ? `", "      : false ? `"]], 'RV12'],
     ['plain-400-crashes', [['      if (!Array.isArray(body.errors) && !(body.issues || []).length) {', '      if (false) {']], 'RV13']
   ];
@@ -4112,9 +5159,9 @@ try {
     ['undo-not-routed', [['create: bulkCreate, undo: undoJobAction,', 'create: bulkCreate,']], 'RP5'],
     ['continue-blocks-accepted', [["  return withTrail(await RUNNERS[plan.mode]({ planId, dryRun: 'false', confirm: payload.confirm }, context), planId);", "  return { blocked: 'no' };"]], 'RP6'],
     ['words-filled-in', [["  return withTrail(await run({ planId, dryRun: 'false', confirm: payload.confirm }, context), planId);", "  return withTrail(await run({ planId, dryRun: 'false', confirm: payload.confirm || plan.confirmPhrase }, context), planId);"]], 'RP7'],
-    ['lock-ignored', [["async function takeLock(planId, plan) {\n", "async function takeLock(planId, plan) {\n  return true;\n"]], 'RP9'],
+    ['lock-ignored', [["async function takeLock(planId, plan, opts = {}) {\n", "async function takeLock(planId, plan, opts = {}) {\n  return true;\n"]], 'RP9'],
     ['lock-kept', [["  await kvs.delete(h.key).catch(() => {});", ""]], 'RP10'],
-    ['stale-lock-blocks', [["    if (Number.isFinite(exp) && exp < Date.now()) { key =", "    if (false) { key ="]], 'RP11']
+    ['stale-lock-blocks', [["    if (Number.isFinite(exp) && exp < Date.now()) { slot++;", "    if (false) { slot++;"]], 'RP11']
   ];
   for (const c of rpControls) {
     const res = await inChild('runOneCardSuite', mutantMany('rp-' + c[0], c[1]));
@@ -4155,7 +5202,9 @@ try {
     ["backlog-receipt-missing", [["      if (left) where = ", "      if (false) where = "]], "SJ7"],
     ["big-move-allowed", [["  if (moveTo && open > 1000) return { ask:", "  if (false) return { ask:"]], "SJ7"],
     ["card-hides-lines", [["\"${extra.text.replace(/\\n/g, ' \\u23ce ')}\"", "\"${extra.text}\""]], "TX10"],
-    ["lost-request-not-recovered", [["  if ((plan.unknown || []).length && await recoverLostRequests(plan, rand)) await savePlan(rand, plan);\n", ""]], "RQ5"]
+    ["lost-request-not-recovered", [["  if ((plan.unknown || []).length && await recoverLostRequests(plan, rand)) await savePlan(rand, plan);\n", ""]], "RQ5"],
+    ["undone-job-runs-forward", [["  if (!plan || plan.mode === 'undo' || plan.kind === 'undo') return null;\n  // v31k18", "  if (true || !plan || plan.mode === 'undo' || plan.kind === 'undo') return null;\n  // v31k18"]], "UX1"],
+    ["shown-undo-closes-job", [["if (u && u.status === 'planned' && !(u.chunks > 0)) return null;", ""]], "UX2"]
   ];
   for (const c of r4Controls) {
     const res = await inChild('runReview4Suite', mutantMany('r4-' + c[0], c[1]));
@@ -4187,7 +5236,7 @@ try {
     ['plan-on-unchecked', [["    if (pre && pre.unchecked) return { retryLater:", "    if (false) return { retryLater:"]], 'CX29'],
     ['sprint-failure-as-sprint', [["    if (sp.ask || sp.retryLater || sp.blocked) return sp; // v29k", "    if (sp.ask) return sp; // v29k"], ["draft.ask || draft.retryLater || draft.blocked) return draft;", "draft.ask) return draft;"]], 'CX34'],
     ['scan-ignores-deadline', [["  const until = Math.min(started + LOCK_SCAN_MS, (planKeyStore.getStore() || {}).deadline || Infinity); // v29l", "  const until = started + LOCK_SCAN_MS; // v29l"]], 'CX36'],
-    ['unread-not-left-behind', [["(prev.stuck || []).length + (prev.unreadable || []).length + (prev.notOurs || 0)); // v29l", "(prev.stuck || []).length + (prev.notOurs || 0)); // v29l"]], 'CX37'],
+    ['unread-not-left-behind', [["(prev.stuck || []).length + (prev.unreadable || []).length + (prev.notOurs || 0) + (prev.ambiguous", "(prev.stuck || []).length + (prev.notOurs || 0) + (prev.ambiguous"]], 'CX37'],
     ['count-past-deadline', [["l.count = Date.now() > until ? null : await approxCount(", "l.count = false ? null : await approxCount("]], 'CX38'],
     ['scan-skip-silent', [["      ...(scan.unchecked ? { lockCheck:", "      ...(false ? { lockCheck:"]], 'CX36'],
     ['later-blames-others', [["'after the job'} (by you or someone else), so I left", "'by someone else after the job'}, so I left"]], 'CX39'],
@@ -4300,8 +5349,97 @@ try {
   akReal = await inChild('runAttackFixSuite', makeSandbox('real-ak'));
   akControls = [
     ['undo-fields-readable', [["'source.find', 'source.value.fields'];", "'source.find'];"]], 'AK1'],
-    ['status-no-lock', [["  if (!(await takeLock(planId, plan))) return { planId, status: plan.status, busy: true,", "  if (false) return { planId, status: plan.status, busy: true,"]], 'AK2'],
-    ['lock-steals', [['{ key = `lock:${rand}:${exp}`; continue; }', '{ await kvs.delete(key).catch(() => {}); continue; }']], 'AK3'],
+    ['status-no-lock', [["  if (!(await takeLock(planId, plan, { forward: false }))) return { planId, status: plan.status, busy: true,", "  if (false) return { planId, status: plan.status, busy: true,"]], 'AK2'],
+    ['lock-steals', [['{ slot++; continue; }', '{ await kvs.delete(key).catch(() => {}); continue; }']], 'AK3'],
+    ['lock-no-scan', [['    if (live) { await kvs.delete(key).catch(() => {}); return false; }', '    if (false) { await kvs.delete(key).catch(() => {}); return false; }']], 'AK9'],
+    ['lock-read-fail-open', [['kvs.get(lockSlot(rand, i)).catch(() => LOCK_READ_FAILED)', 'kvs.get(lockSlot(rand, i)).catch(() => undefined)']], 'AK10'],
+    ['lock-six-slots', [['const LOCK_SLOTS = 24;', 'const LOCK_SLOTS = 6;']], 'AK11'],
+    ['undone-mark-ignored', [['  if (!closed) {\n    if (!plan.undoPlanId) return null;', '  if (true) {\n    if (!plan.undoPlanId) return null;']], 'AK12'],
+    ['forward-lock-ignores-mark', [['    if (closed) { await dropLock(planId); return false; }', '    if (false) { await dropLock(planId); return false; }']], 'AK13'],
+    ['undo-start-no-close', [['    await kvs.set(undoneKey(plan.srcRand), Date.now(), TTL30); plan.closedSource = true;', '    plan.closedSource = true;']], 'AK13'],
+    ['jira-time-parsed-as-date', [["jiraTime(q.updated) || Date.now()", "Date.parse(q.updated || '') || Date.now()"]], 'AK19'],
+    ['status-moves-window-to-now', [["  // v31k18b (fourth Codex audit #1): no longer moved to \"now\" here - pollTasks sets the job's end from Jira's own finish time.", "  if ((plan.newlyChanged || []).length) plan.lastAppliedAt = Date.now();"]], 'AK19'],
+    ['stale-undo-runs', [["    if ((plan.srcChunks !== undefined && (sp.chunks || 0) > plan.srcChunks) || (plan.srcChanged !== undefined && (sp.changedCount || 0) > plan.srcChanged) || (plan.srcPos !== undefined && (sp.pos || 0) > plan.srcPos)) return 'stale';\n", '']], 'AK20'],
+    ['stale-undo-runs-bulk', [["    if ((plan.srcChunks !== undefined && (sp.chunks || 0) > plan.srcChunks) || (plan.srcChanged !== undefined && (sp.changedCount || 0) > plan.srcChanged) || (plan.srcPos !== undefined && (sp.pos || 0) > plan.srcPos)) return 'stale';\n", '']], 'AK26'],
+    ['stale-ignores-pos', [[' || (plan.srcPos !== undefined && (sp.pos || 0) > plan.srcPos)) return \'stale\';', ") return 'stale';"]], 'AK31'],
+    ['restore-no-close', [["  if (plan.srcRand && !plan.closedSource) { // v31k19: starting a restore", "  if (false && plan.srcRand && !plan.closedSource) { // v31k19: starting a restore"]], 'AK25'],
+    ['create-undo-no-close', [['source: planKey(fromId), srcRand: planKey(fromId), srcChunks: src.chunks || 0, srcPos: src.pos || 0, srcChanged: src.changedCount || 0,', 'source: planKey(fromId),']], 'AK29'],
+    ['list-end-always-now', [['    if (postedNow || changedNow) plan.lastAppliedAt = Date.now();', '    if (true) plan.lastAppliedAt = Date.now();']], 'AK30'],
+    ['gaveup-end-is-now', [["      t.provisionalEnd = Math.min(Date.now(), (Date.parse(t.submittedAt || '') || Date.now()) + 60 * 60 * 1000);", '      t.provisionalEnd = Date.now();']], 'AK15'],
+    ['unknown-frees-slots', [['      if (silent < 14 * 24 * 3600 * 1000) { running++; continue; }', '      if (silent < 14 * 24 * 3600 * 1000) { continue; }'], ['    if (!plan.bulkUnavailable && canBulk(plan) && occupied < BULK_MAX_TASKS && remaining - inFlight.size > BULK_MIN) {\n      bulk = await submitBulk(plan, BULK_MAX_TASKS - occupied, inFlight);', '    if (!plan.bulkUnavailable && canBulk(plan) && running < BULK_MAX_TASKS && remaining - inFlight.size > BULK_MIN) {\n      bulk = await submitBulk(plan, BULK_MAX_TASKS - running, inFlight);']], 'AK28'],
+    ['comment-done-ignored', [['    if (postedNow || changedNow) plan.lastAppliedAt = Date.now();', '    if (changedNow) plan.lastAppliedAt = Date.now();']], 'AK32'],
+    ['confirm-end-ignored-both', [['      if (seenAt) plan.lastAppliedAt = Math.max(plan.lastAppliedAt || 0, seenAt);', '      if (false) plan.lastAppliedAt = 0;'], ['    else if (seenAt) plan.lastAppliedAt = Math.max(plan.lastAppliedAt || 0, seenAt);', '    else if (false) plan.lastAppliedAt = 0;']], 'AK40'],
+    ['clock-from-first-failure', [["      const silent = Date.now() - (Date.parse(t.submittedAt || '') || t.unknownSince);", '      const silent = Date.now() - t.unknownSince;']], 'AK33'],
+    ['empty-task-moves-end', [['      if (!listed || q.processedAccessibleIssues.length > 0) plan.lastAppliedAt = Math.max(', '      plan.lastAppliedAt = Math.max(']], 'AK34'],
+    ['create-undo-asks-continue', [["    if (src.kind === 'create' && ((src.inflight || []).length || src.settling)) {", '    if (false) {'], ["      if (src.kind === 'request' && ((src.inflight || []).length || src.settling || (src.retry || []).length)) return { ask:", '      if (((src.inflight || []).length || src.settling)) return { ask:']], 'AK35'],
+    ['move-failed-read-is-final', [["      if (q.status !== 200 && Date.now() - (task.at || 0) < 14 * 24 * 3600 * 1000) return {", '      if (false) return {']], 'AK36'],
+    ['retry-blocks-create-undo', [["      if (src.kind === 'request' && ((src.inflight || []).length || src.settling || (src.retry || []).length)) return { ask:", '      if (((src.inflight || []).length || src.settling || (src.retry || []).length)) return { ask:']], 'AK37'],
+    ['comment-confirm-moves-end', [['const postedNow = (plan.done || 0) - confirmedOld > doneBefore;', 'const postedNow = (plan.done || 0) > doneBefore;']], 'AK38'],
+    // v31k25: 'confirm-end-ignored' became 'confirm-end-ignored-both' (the end time now also moves in the confirmation save).
+    ['confirm-end-is-now', [['    else if (seenAt) plan.lastAppliedAt = Math.max(plan.lastAppliedAt || 0, seenAt);', '    else if (seenAt) plan.lastAppliedAt = Date.now();']], 'AK38'],
+    ['confirm-picks-oldest', [['  const pick = (inJob.length ? inJob : hits)[0]; // newest first', '  const pick = (inJob.length ? inJob : hits)[(inJob.length ? inJob : hits).length - 1];']], 'AK47'],
+    ['worklog-confirm-counts', [["(kind === 'worklog' ? confirmedOld : 0)", '0']], 'AK42'],
+    ['undo-ignores-stamp', [['  if (src.commentStamp) {', '  if (false) {']], 'AK43'],
+    ['stamp-not-kept-for-undo', [[' commentStamp: src.commentStamp,', ''], ["  if (plan.sourceKind === 'comment' && src && !src.commentStamp && plan.srcRand && !(plan.source || {}).stampChecked) {", '  if (false) {']], 'AK43'],
+    ['stamp-not-sent', [['...(plan.commentStamp ? { properties:', '...(false ? { properties:']], 'AK43'],
+    ['lookup-throw-counts', [['try { there = kind === \'worklog\' ? await worklogAlreadyThere(plan, id, me) : await commentAlreadyThere(plan, id, me); } catch { there = null; }', 'there = kind === \'worklog\' ? await worklogAlreadyThere(plan, id, me) : await commentAlreadyThere(plan, id, me);']], 'AK44'],
+    ['confirm-ignores-stamp', [['  if (plan.commentStamp) {\n    // v31k24 (tenth', '  if (false) {\n    // v31k24 (tenth']], 'AK45'],
+    // v31k34: since v31k31 every copy is read again and compared right before its delete, so the list-time filter alone is
+    // a request-saver, not the guard - this control removes BOTH edit checks (the filter and the re-read compare).
+    ['edited-comment-deleted', [['    const unedited = copies.filter((c) => canonAdf(c.body) === canonAdf(adf(src.text)));', '    const unedited = copies;'], ['      if (canonAdf(nowC.body) !== canonAdf(adf(src.text))) { editedSince++; continue; }', '      if (false) { editedSince++; continue; }']], 'AK46'],
+    ['later-as-not-ours', [["          else if (r.skip === 'changed-later') { plan.later =", "          else if (false) { plan.later ="]], 'AK46'], // v31k36: re-anchored (the branch now also names a lost delete)
+    ['list-putback-forces', [['  if (LIST_UNDO[undoPlan.sourceKind]) return { nothingToUndo:', '  if (false) return { nothingToUndo:']], 'AK46'],
+    ['ambiguous-deletes', [["  if (inWindow.length > 1) return { skip: 'ambiguous' };", "  if (false) return { skip: 'ambiguous' };"]], 'AK41'],
+    ['one-page-only', [['    if (all.length === total0) return { all };', '    return { all };']], 'AK48'],
+    ['no-stamp-recovery', [["  if (plan.sourceKind === 'comment' && src && !src.commentStamp && plan.srcRand && !(plan.source || {}).stampChecked) {", '  if (false) {']], 'AK49'],
+    ['scan-trusts-shift', [['(total0 !== null && total !== total0)', 'false'], ["    if (all.length > total0 || !list.length) return { status: 'unsteady' };", '    if (!list.length) return { all };']], 'AK50'], // v31k29b: also turns a short read into "the whole list" (v31k31: my v31k29b note that the total check was redundant was wrong - Codex audit 17 #2; scan-total-only covers it alone)
+    ['recovery-failure-guesses', [['    else identityUnknown = true;', '    else identityUnknown = false;']], 'AK51'],
+    ['legacy-first-page-only', [['  const inWindow = sc.all.filter(', '  const inWindow = sc.all.slice(0, 50).filter(']], 'AK52'],
+    ['canon-text-only', [['    const unedited = copies.filter((c) => canonAdf(c.body) === canonAdf(adf(src.text)));', '    const unedited = copies.filter((c) => adfText(c.body).trim() === String(src.text).trim());'], ['      if (canonAdf(nowC.body) !== canonAdf(adf(src.text))) { editedSince++; continue; }', '      if (adfText(nowC.body).trim() !== String(src.text).trim()) { editedSince++; continue; }']], 'AK53'], // v31k34: both checks
+    ['too-many-as-refusal', [["    if (sc.status === 'too-many') return { skip: 'too-many' }; // v31k26", "    if (sc.status === 'too-many') return { result: 'refused:too-many-comments' }; // v31k26"]], 'AK54'],
+    ['offer-for-lists', [[' && !LIST_UNDO[plan.sourceKind] ?', ' ?']], 'AK46'],
+    ['one-read-absent', [['    const g = await findStampedComment(id, plan.commentStamp, me);\n    if (g.hit) return { at: toMs(g.hit.created) || 0 };\n    return g.none ? false : null;', '    return false;']], 'AK55'],
+    ['undo-first-copy-only', [['    for (const c of unedited) {', '    for (const c of unedited.slice(0, 1)) {']], 'AK56'],
+    ['extra-copies-silent', [["  if (plan.sourceKind === 'comment' && rc > (plan.done || 0)) line +=", '  if (false) line +=']], 'AK56'],
+    ['copy-left-counted-done', [['      if (!ds.ok) return { result: okOrRefused(ds), removed, attempted: true, lost: lostAnswer(ds) }; // v31k28', '      if (!ds.ok) break; // v31k28']], 'AK59'],
+    ['removed-not-counted', [['          if (r.removed) plan.removedComments =', '          if (false) plan.removedComments =']], 'AK59'],
+    ['cleanup-forgotten', [["          if ((r.skip === 'not-changed-by-job' && ((plan.cleanupStarted || []).includes(String(items[j].key)) || lostHere)) || r.skip === 'unsure' ||", "          if (r.skip === 'unsure' ||"]], 'AK61'],
+    ['hidden-counted-undone', [["          if ((r.skip === 'not-changed-by-job' && ((plan.cleanupStarted || []).includes(String(items[j].key)) || lostHere)) || r.skip === 'unsure' ||", "          if (r.skip === 'not-changed-by-job' && ((plan.cleanupStarted || []).includes(String(items[j].key)) || lostHere)) plan.done++; else if (r.skip === 'unsure' ||"]], 'AK70'], // v31k33
+    ['delete-404-as-removed', [["      if (ds.status === 404) return { skip: 'unsure', removed, attempted: true, lost: true };", '      if (ds.status === 404) { removed++; continue; }']], 'AK68'],
+    ['legacy-delete-404-ok', [["  if (d.status === 404) return { skip: 'unsure', attempted: true, lost: true }; // v31k33", "  if (d.status === 404) return { result: 'ok', attempted: true }; // v31k33"]], 'AK69'],
+    // v31k34 (twentieth Codex audit): each fix, broken on purpose, must fail its test.
+    ['lost-delete-hidden', [[" || (r.result === 'ok' && lostHere)) {", ") {"]], 'AK73'],
+    ['fresh-undo-forgets', [['      if (pv && !pv.broken) carry =', '      if (false) carry =']], 'AK79'], // v31k36
+    ['lost-edited-unnamed', [['            if (lostHere && !(plan.unconfirmedGone', '            if (false && !(plan.unconfirmedGone']], 'AK80'], // v31k36
+    ['killed-call-not-lost', [["    if (['comment', 'worklog', 'link'].includes(plan.sourceKind)) plan.lostDelete", '    if (false) plan.lostDelete']], 'AK77'], // v31k35
+    ['worklog-404-ok', [['  return deleteByRule(route`/rest/api/3/issue/${id}/worklog/${w.id}`);', "  { const d = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/worklog/${w.id}`, { method: 'DELETE' }); return { result: d.ok || d.status === 404 ? 'ok' : okOrRefused(d) }; }"]], 'AK74'],
+    ['link-404-ok', [['  return deleteByRule(route`/rest/api/3/issueLink/${l.id}`);', "  { const d = await api.asUser().requestJira(route`/rest/api/3/issueLink/${l.id}`, { method: 'DELETE' }); return { result: d.ok || d.status === 404 ? 'ok' : okOrRefused(d) }; }"]], 'AK75'],
+    ['putback-ignores-unconfirmed', [['  if (!keys.length && uns.length) return', '  if (false && uns.length) return']], 'AK76'],
+    ['partial-unnamed', [['  if (uns.length) line +=', '  if (false) line +=']], 'AK71'],
+    ['legacy-no-deadline', [["  if (Date.now() - t2 > 25000) return { result: 'retry:slow' };", '  //']], 'AK72'],
+    ['delete-without-reread', [["      if (canonAdf(nowC.body) !== canonAdf(adf(src.text))) { editedSince++; continue; }", '']], 'AK62'],
+    ['legacy-delete-without-reread', [["  if (canonAdf((await g.json()).body) !== canonAdf(adf(src.text))) return { skip: 'changed-later' };", '']], 'AK63'],
+    ['reread-404-as-gone', [["      if (gs.status === 404) return { skip: 'unsure', removed, attempted: sent };", '      if (gs.status === 404) continue;']], 'AK64'], // v31k32
+    ['legacy-reread-404-ok', [["  if (g.status === 404) return { skip: 'unsure' };", "  if (g.status === 404) return { result: 'ok' };"]], 'AK65'],
+    // v31k34: 'failed-read-starts-cleanup' (AK66) retired. Since v31k33 nothing is counted undone without Jira's own 2xx, so
+    // marking a failed read as a started cleanup can no longer credit anything; it only picks which of two non-counting
+    // names the item gets. The harm it guarded is caught by hidden-counted-undone (AK70), cleanup-forgotten (AK61) and
+    // lost-delete-hidden (AK73). AK66 itself still runs and still requires 0 deletes and no "Undone: 1 of 1".
+    ['no-deadline-before-write', [["      if (Date.now() - t1 > 25000) return { result: 'retry:slow', removed, attempted: sent }; // v31k32 (#3)", '      // (#3)']], 'AK67'],
+    ['scan-total-only', [['(total0 !== null && total !== total0)', 'false']], 'AK50'], // v31k31 (seventeenth Codex audit #2): total0 is reset every page, so this check alone matters - kept as its own control
+    ['edited-copy-unnamed', [["    if (editedSince || unedited.length < copies.length) return { skip: 'changed-later', removed, attempted: removed > 0 };", "    if (false) return { skip: 'changed-later', removed, attempted: removed > 0 };"]], 'AK60'],
+    ['leftbehind-ignores-new', [[' + (prev.ambiguous || []).length + (prev.tooMany || []).length + (prev.unconfirmedGone || []).length);', ');']], 'AK57'],
+    ['legacy-no-canon', [['  if (canonAdf(mine.body) !== canonAdf(adf(src.text))) return { skip: \'changed-later\' };', '  if (false) return { skip: \'changed-later\' };'], ['  if (canonAdf((await g.json()).body) !== canonAdf(adf(src.text))) return { skip: \'changed-later\' };', '  if (false) return { skip: \'changed-later\' };']], 'AK58'], // v31k34: both checks
+    ['legacy-move-task-ancient', [['      task.at ||= Date.now(); // v31k22', '      void 0; // v31k22']], 'AK39'],
+    ['gives-up-after-one-day', [['      if (silent < 14 * 24 * 3600 * 1000) { running++; continue; }', '      if (silent < 24 * 3600 * 1000) { running++; continue; }']], 'AK23'],
+    ['source-read-fail-is-gone', [['  let sp;\n  try { sp = await kvs.get(`plan:${plan.srcRand}`); } catch (e) { return false; }', '  let sp;\n  sp = await kvs.get(`plan:${plan.srcRand}`).catch(() => undefined);']], 'AK21'],
+    ['dead-at-one-day-for-ak22', [['      if (silent < 14 * 24 * 3600 * 1000) { running++; continue; }', '      if (silent < 24 * 3600 * 1000) { running++; continue; }']], 'AK22'],
+
+    ['planner-no-reread', [['      src = fresh;\n      const g = await undoGate(src); if (g) return g;', '      void fresh;']], 'AK14'],
+    ['gaveup-records-nothing', [["      if (plan.kind !== 'delete') for (const id of (t.ids || [])) (plan.newlyChanged ||= []).push(String(id));\n      t.idsRecorded = true;", '      t.idsRecorded = true;']], 'AK15'],
+    ['task-window-not-extended', [["      if (!listed || q.processedAccessibleIssues.length > 0) plan.lastAppliedAt = Math.max(plan.lastAppliedAt || 0, jiraTime(q.updated) || Date.now());", '']], 'AK16'],
+    ['chunk-records-keys', [['(plan.newlyChanged ||= []).push(String(batch[j].id || batch[j].key));', '(plan.newlyChanged ||= []).push(batch[j].key);']], 'AK17'],
+    ['changed-since-ignored', [['const changedSince = prev && prev.srcChanged !== undefined && (src.changedCount || 0) > prev.srcChanged;', 'const changedSince = false;']], 'AK18'],
     ['late-seal', [["  return s && plan && plan.status === 'planned'", "  return null && s && plan && plan.status === 'planned'"], ["s && s.k ? { sealed: sealWith(s.k, part) } : part", "part"]], 'AK4'],
     ['no-size-cap', [["    if (Buffer.byteLength(JSON.stringify(stored)) > 150000) return", "    if (false) return"]], 'AK5'],
     ['first-page-only', [["      if (j.isLast !== false || !(j.values || []).length) return { boards: out };", "      return { boards: out };"]], 'AK6'],
@@ -4381,7 +5519,7 @@ try {
   }
   mvReal = await inChild('runMoveSuite', makeSandbox('real-mv'));
   mvControls = [
-    ['move-resent', [["    if (task && !task.final) {\n      const q = await readJson(route`/rest/api/3/bulk/queue/${task.taskId}`);", "    if (false) {\n      const q = await readJson(route`/rest/api/3/bulk/queue/${task.taskId}`);"]], 'MV2'],
+    ['move-resent', [["    if (task && !task.final) {\n      task.at ||= Date.now();", "    if (false) {\n      task.at ||= Date.now();"]], 'MV2'],
     ['move-unverified', [["    for (const id of inPlaceOf(now, mv)) { inPlace++;", "    for (const id of mv.ids) { inPlace++;"]], 'MV1'],
     ['undo-moves-all', [["ids: g.ids.filter((id) => moved.has(id)) })", "ids: g.ids })"]], 'MV3'],
     ['subtask-moved', [["  if (subs.length) return { ask:", "  if (false) return { ask:"]], 'MV4']
@@ -4426,7 +5564,7 @@ try {
   }
   zControls = [
     ['comment-429-skipped', "else if (r.startsWith('retry')) { if (!(plan.retry || []).includes(id)) plan.retry = [...(plan.retry || []), id]; plan.errors = [...(plan.errors || []), { id, result: r }].slice(-50); }", "else if (r.startsWith('retry')) { plan.errors = [...(plan.errors || []), { id, result: r }].slice(-50); }", 'Z1'],
-    ['repost-blind', 'const there = kind === \'worklog\' ? await worklogAlreadyThere(plan, id, me) : await commentAlreadyThere(plan, id, me);', 'const there = kind === \'worklog\' ? await worklogAlreadyThere(plan, id, me) : false;', 'Z2'],
+    ['repost-blind', 'try { there = kind === \'worklog\' ? await worklogAlreadyThere(plan, id, me) : await commentAlreadyThere(plan, id, me); }', 'try { there = kind === \'worklog\' ? await worklogAlreadyThere(plan, id, me) : false; }', 'Z2'],
     ['delete-finished-subtracts', 'const sent = (await idsAt(plan, rand, 0, plan.pos)).filter((id) => !refusedIds.includes(String(id)));', 'const sent = (await idsAt(plan, rand, 0, plan.pos));', 'Z3'],
     ['words-not-tied-to-plan', 'const deleteWords = (n, rand) => `DELETE ${n} ${String(rand).slice(0, 4).toUpperCase()}`;', 'const deleteWords = (n, rand) => `DELETE ${n} X`;', 'Z4'],
     ['any-resolution', "allowed.find((a) => String(a.name).toLowerCase() === 'done') : undefined;", "(allowed.find((a) => String(a.name).toLowerCase() === 'done') || allowed[0]) : undefined;", 'Z5'],

@@ -54,7 +54,9 @@ modules:
         example DELETE 42 9AFC). Never type those words for the user; pass the user's own words as confirm to run-plan.
         8. UNDO: when the user says "undo", "reverse that", "bring them back" or "restore" about ANY job, plan with
         undo-job (fromPlanId = that job's planId), then run-plan as in rule 4 - never bulk-remove-label or another
-        change action. To undo changes NOT made by a Heavy Lifter job (someone else's edits, a bulk change, an automation)
+        change action. Heavy Lifter CAN undo its own comment, work-log, link and watch jobs - always with undo-job, never
+        with undo-changes, and never tell the user they cannot be undone. If the job's planId is not in this chat, still call
+        undo-job (without fromPlanId) and put its question to the user. To undo changes NOT made by a Heavy Lifter job (someone else's edits, a bulk change, an automation)
         plan with undo-changes: the work items (JQL), the field, since when, and optionally whose changes - then run-plan
         the same way. When the user asks what changed, who changed it, or what went wrong across several work items or a
         project (not one item), call what-changed first (read-only), show its groups, and if they want a group put back,
@@ -638,7 +640,7 @@ modules:
       name: Undo changes made by anyone
       function: plan-undo-changes-fn
       actionVerb: GET
-      description: Puts one field back on up to 1000 work items to before a time, undoing changes by anyone (or one named person), not only Heavy Lifter jobs, from Jira's history. Items changed again since are left alone. Plan only - nothing changes until run-plan.
+      description: Puts one field (labels, priority, assignee, due date, status, parent) back on up to 1000 items to before a time, from Jira's history, for changes by anyone. Not for comments, work logs, links or watches - use undo-job. Plan only.
       inputs:
         jql:
           title: Work items

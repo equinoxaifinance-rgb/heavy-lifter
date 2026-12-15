@@ -439,6 +439,32 @@ async function suite(modulePath) {
   delete e.c.cfg.spacesDown;
   check('C34 quoted text is never taken for a space clause; a label plan stops when the space lookup fails',
     !/no space with the key/.test(S(t34)) && !/no space with the key/.test(S(r34)) && /have not planned the change/.test((d34 && d34.retryLater) || '') && !(d34 && d34.planId), S({ t34, r34, d34 }));
+
+  // C35 (Codex second pass, new P1) an undo that Confluence partly refused is NOT "already undone": the job is not marked
+  // undone, a new undo retries exactly the refused page, and the page that came back is not touched twice.
+  const cfg35 = { pages: [{ id: '51', title: 'A', body: '<p>old</p>' }, { id: '52', title: 'B', body: '<p>old</p>' }] };
+  e = await env(modulePath, cfg35);
+  const rp35 = await e.h.planReplace({ cql: 'space = HR', find: 'old', replace: 'new' });
+  await go(e, rp35);
+  cfg35.forbid = ['52'];
+  const ru35 = await go(e, await e.h.planUndo({ fromPlanId: rp35.planId }));
+  const src35 = JSON.parse(globalThis.__kvsStore.get('plan:' + rp35.planId.split('.')[0]));
+  cfg35.forbid = [];
+  const u35b = await e.h.planUndo({ fromPlanId: rp35.planId });
+  const ru35b = u35b && u35b.planId ? await go(e, u35b) : null;
+  const body35 = (id) => { const p = e.c.pages.get(id); return p.versions[p.versions.length - 1].body; };
+  check('C35 a partly refused undo is not "already undone": the retry puts back only the refused page',
+    /refused 1/.test((ru35 && ru35.receipt) || '') && !src35.undoneBy && !(u35b && u35b.cannotUndo) && ru35b && ru35b.finished === true && body35('51') === '<p>old</p>' && body35('52') === '<p>old</p>' && e.c.pages.get('51').versions.length === 3 && !/edited after the job/.test((ru35b && ru35b.receipt) || ''),
+    S({ ru35, undoneBy: src35.undoneBy, u35b, ru35b, v51: e.c.pages.get('51').versions.length }));
+
+  // C36 (Codex second pass) EVERY page left alone is named - 11 pages, the 11th (id 111) included.
+  const pages36 = Array.from({ length: 11 }, (_, n) => ({ id: String(101 + n), title: 'P' + (101 + n), body: '<p>old</p>' }));
+  e = await env(modulePath, { pages: pages36 });
+  const rp36 = await e.h.planReplace({ cql: 'space = HR', find: 'old', replace: 'new' });
+  await go(e, rp36);
+  for (const p of pages36) e.c.edit(p.id, '<p>someone else</p>');
+  const ru36 = await go(e, await e.h.planUndo({ fromPlanId: rp36.planId }));
+  check('C36 every page left alone is named by id, the 11th included', /11 page\(s\) were edited after the job/.test((ru36 && ru36.receipt) || '') && /\b101\b/.test(ru36.receipt) && /\b111\b/.test(ru36.receipt) && !/more\)/.test(ru36.receipt), S(ru36));
   return results;
 }
 
@@ -447,6 +473,10 @@ try {
   real = await suite(makeSandbox('real'));
   const SPLIT = String.raw`  const parts = String(xml).split(/(<!\[CDATA\[[\s\S]*?\]\]>|<(?:[^>"']|"[^"]*"|'[^']*')*>)/);`;
   controls = [
+    ['refused-undo-blocks-retry', [["    if (prev && prev.status === 'done' && !leftOver.length) return", "    if (prev && prev.status === 'done') return"]], 'C35'],
+    ['refused-undo-marked-undone', [["    if (plan.kind === 'undo' && r.finished && !(plan.refused || []).length && !(plan.vstuck || []).length) await markUndone", "    if (plan.kind === 'undo' && r.finished) await markUndone"]], 'C35'],
+    ['retry-redoes-every-page', [["  const items = retryOnly ? (allItems || []).filter((x) => retryOnly.has(String(x.id))) : allItems;", "  const items = allItems;"]], 'C35'],
+    ['page-ids-capped', [["const pageIds = (ids) => `page ids: ${ids.map(String).join(', ')}`;", "const pageIds = (ids) => `page ids: ${ids.slice(0, 10).map(String).join(', ')}${ids.length > 10 ? `, and ${ids.length - 10} more` : ''}`;"]], 'C36'],
     ['no-card-check', [["    if (cardSeal(payload.whatWillHappen, planId) !== want) return", "    if (false) return"]], 'C2'],
     ['label-already-counted-as-ours', [["    if (done) { plan.already++; plan.pos++; continue; }", '']], 'C3'],
     ['replace-in-macro-params', [['    if (inParam) continue;', '']], 'C4'],

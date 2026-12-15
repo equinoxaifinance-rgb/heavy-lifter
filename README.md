@@ -1,13 +1,15 @@
 # Heavy Lifter — judges' guide
 
-> Updated 2026-12-14. Production: Jira app 4.21.0, Confluence app 2.5.0 (the same code as test builds 6.48.0 and 2.10.0,
-> tested live on our test site). Install: [Heavy Lifter for Jira](https://developer.atlassian.com/console/install/16662823-3fe8-40d8-8412-15f324a04a74?signature=AYABeDGfk2eluTbAr60KqAxKt%2FQAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBLTg%2F8J%2B8rX%2BzgRiSqgFNiAAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDI1lpHXTz%2BI1OY7lAQIBEIA7NW23%2BCuAe6bYc2UOFonJmp8l4AbSnduR7z%2B6CcVI6z%2Ffz2TDaqcte71XnKlr068pnWnBcU0WY%2FWuDewAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgG7emDe7Ij0eOtDNCm%2BxvzkAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMkDl9I0Sq%2BiUNuH1KAgEQgDtLajZI0z2hFtNskedd8sXxTqZZCgRE040atRUExtul9ax%2Bf%2FcitTo6VUPQDzE1SUI%2B1hdSu3ck23l3fwAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAenKu10Tvp290d474KouICIAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAxfVj%2FeCJ4jpjVNryICARCAO1ur5gtRLVLtodqPWzfpTXWz0weknDgiIJ1rZGOT0pdZW3V1OJTeSprQSZliYxWWRlL%2BwlxuE3pGorWZAgAAAAAMAAAQAAAAAAAAAAAAAAAAABdP73K576dHP1KiypUUv5X%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADKuO1b9zIUwccdRUSy%2FkUbcwA7ZIEWJ%2BHBrGn5pMh%2FrFSD%2BycjtgLYMMXasonKAeqSVC8iqTBo1XiNqI7spgz5Xf5g%3D&product=jira) · [Heavy Lifter for Confluence](https://developer.atlassian.com/console/install/c76898c9-071a-4a6f-9f2d-46e1c2cab230?signature=AYABeKIDqO2JdinN7TSwJ2fFHG4AAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBPjRzTK7uzneurKBRBmHMfAAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDGwe2Nkz6PpYkwaTrAIBEIA7paKnJKeaDsJ9kFZPXSjs92B66aqzgF0QM%2BnfuNigUCy1xtgJTh8%2Fbq0xb66M0IxemLaP9lf7iVJy%2FzYAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgHN7ko4wqVSmJmtPlSdPgBwAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMbsaCdpbTCByUXeK8AgEQgDvpMjY%2B3dAeI2di1ZZxBIWojwV41Kcs012dmKMGQNSgBve5tJ52mpWxQnIOQ9308Ie9BPAMo47BllIC9wAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEATerbegHcD8h%2B3EQEDgfBhcAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAxMG8DWfUr%2FxZCH0ekCARCAO8en7Q2XmCdoU2iV5QzYQA7Mxf7Sk3mY4sLl1AKJnTE%2BkqVTgd39Xu8pDuxjuJEi15Id46B8LdYdD8HOAgAAAAAMAAAQAAAAAAAAAAAAAAAAADBzFgminuIbhS5yKEDJs7D%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADIqsKqCK3rCNW0c884Qr6m6d6WyIFcj0FNvuamzuOYL7il5vz2FUkQ7%2BSm9H3rE3Zlvlc4qvX5tCVUBuoAx5DfG4%2FM%3D&product=confluence).
+> Updated 2026-12-15. Production: Jira app 4.28.0 (deployed 2026-12-15 and tested live on our test site that day:
+> comment, work-log and link jobs and their undos, a 283-item job, an edited comment, a refused delete, a comment hidden
+> from the person undoing), Confluence app version 2 (deployed 2026-12-14). Install: [Heavy Lifter for Jira](https://developer.atlassian.com/console/install/16662823-3fe8-40d8-8412-15f324a04a74?signature=AYABeDGfk2eluTbAr60KqAxKt%2FQAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBLTg%2F8J%2B8rX%2BzgRiSqgFNiAAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDI1lpHXTz%2BI1OY7lAQIBEIA7NW23%2BCuAe6bYc2UOFonJmp8l4AbSnduR7z%2B6CcVI6z%2Ffz2TDaqcte71XnKlr068pnWnBcU0WY%2FWuDewAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgG7emDe7Ij0eOtDNCm%2BxvzkAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMkDl9I0Sq%2BiUNuH1KAgEQgDtLajZI0z2hFtNskedd8sXxTqZZCgRE040atRUExtul9ax%2Bf%2FcitTo6VUPQDzE1SUI%2B1hdSu3ck23l3fwAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAenKu10Tvp290d474KouICIAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAxfVj%2FeCJ4jpjVNryICARCAO1ur5gtRLVLtodqPWzfpTXWz0weknDgiIJ1rZGOT0pdZW3V1OJTeSprQSZliYxWWRlL%2BwlxuE3pGorWZAgAAAAAMAAAQAAAAAAAAAAAAAAAAABdP73K576dHP1KiypUUv5X%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADKuO1b9zIUwccdRUSy%2FkUbcwA7ZIEWJ%2BHBrGn5pMh%2FrFSD%2BycjtgLYMMXasonKAeqSVC8iqTBo1XiNqI7spgz5Xf5g%3D&product=jira) · [Heavy Lifter for Confluence](https://developer.atlassian.com/console/install/c76898c9-071a-4a6f-9f2d-46e1c2cab230?signature=AYABeKIDqO2JdinN7TSwJ2fFHG4AAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBPjRzTK7uzneurKBRBmHMfAAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDGwe2Nkz6PpYkwaTrAIBEIA7paKnJKeaDsJ9kFZPXSjs92B66aqzgF0QM%2BnfuNigUCy1xtgJTh8%2Fbq0xb66M0IxemLaP9lf7iVJy%2FzYAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgHN7ko4wqVSmJmtPlSdPgBwAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMbsaCdpbTCByUXeK8AgEQgDvpMjY%2B3dAeI2di1ZZxBIWojwV41Kcs012dmKMGQNSgBve5tJ52mpWxQnIOQ9308Ie9BPAMo47BllIC9wAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEATerbegHcD8h%2B3EQEDgfBhcAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAxMG8DWfUr%2FxZCH0ekCARCAO8en7Q2XmCdoU2iV5QzYQA7Mxf7Sk3mY4sLl1AKJnTE%2BkqVTgd39Xu8pDuxjuJEi15Id46B8LdYdD8HOAgAAAAAMAAAQAAAAAAAAAAAAAAAAADBzFgminuIbhS5yKEDJs7D%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADIqsKqCK3rCNW0c884Qr6m6d6WyIFcj0FNvuamzuOYL7il5vz2FUkQ7%2BSm9H3rE3Zlvlc4qvX5tCVUBuoAx5DfG4%2FM%3D&product=confluence).
 
-**One sentence. One approval. 19,974 work items changed, Jira confirmed every one, and undo confirmed every one back.**
+**One sentence. One approval. 19,929 work items changed, Jira confirmed every one, and one undo put every one back.**
 
-**Rovo can finally do the big jobs.** On our live Jira site, one sentence and one approved card changed **19,974 work
-items**; Jira's own search confirmed every one and found nothing outside the job touched. Then "undo that"
-checked all 19,974 against Jira's own history and confirmed every one back as it was. That is Heavy Lifter: you ask Rovo in one sentence, approve one card, and it
+**Rovo can finally do the big jobs.** On our live Jira site, one sentence and one approved card changed **19,929 work
+items**; Jira's own search confirmed every one and found nothing outside the job touched. Then one "undo that" put all
+19,929 back in 35 minutes, reading each item's old value from Jira's own history and re-reading every one in Jira
+afterwards: 19,929 of 19,929 back, 0 left with the label. That is Heavy Lifter: you ask Rovo in one sentence, approve one card, and it
 does the job as you, checks the result in Jira, and can undo it. When a teammate or an automation makes a bad change across many items, it can put that back too (labels,
 priority, assignee, due date, status and parent), leaving alone anything changed again since.
 
@@ -28,9 +30,9 @@ you afterwards exactly what it changed. Every Heavy Lifter change runs through t
 
 Read-only questions (counts, totals, backlog clean-up, reading files and forms) skip the card: they change nothing.
 
-**Largest live runs** (production app): one sentence and one card labelled **19,974** work items, verified in Jira at the
-end (0 items outside the query touched; details under "Scale"), which undo then confirmed
-all back (19,974 of 19,974, 0 left with the label); and one card labelled **5,955**, which undo then put all back in 33 minutes. One approval covers the
+**Largest live runs** (production app): one sentence and one card labelled **19,929** work items, verified in Jira at the
+end (0 items outside the query touched), then one undo put all 19,929 back (details under "Scale"); one card labelled
+**19,974**, which undo also confirmed all back; and one card labelled **5,955**, which undo put all back in 33 minutes. One approval covers the
 whole job; a long job moves at Jira's own pace and picks up again with "continue" (see "Honest limits").
 
 ## What you need
@@ -126,7 +128,19 @@ Limits in the code: labels, fields and status up to 20,000 items per plan; creat
 2,000. Run live on our test site: all 266 items of one project behind one card, then undone (2026-12-11), and about 5,000
 items in another project (2026-12-10).
 
-**Largest live run** (production app, 2026-12-13/14): one sentence and one card for **19,974 work items** (the card's
+**The clean run: one job, one undo** (production app, 2026-12-14). One sentence: *Add the label hl-20k3 to every work item
+matching project = PLAT AND key <= PLAT-22000*. One card: "Add label hl-20k3 to 19,929 work items". Accepted at 15:49 UTC;
+it finished at 17:06 UTC after ten "keep going" messages (Rovo runs a round of steps, then stops) with "Verified in Jira
+just now: every work item in scope has the label "hl-20k3" (19929 were planned). 14 work item(s) started matching the
+query after you approved the plan; they were not in it and were left alone." Jira's own search then counted 19,929
+labelled, 0 outside the query, and the 14 newcomers without the label. Then one "undo that" (card: "Undo that job on
+19929 items"), accepted at 18:27 UTC, finished at 19:03 UTC: "Undone: 19929 of 19929 items are back to what they were
+before the job (Jira's own history gave each before-value; I re-read every item counted as back). Finished." The app's
+log for that last step: done=19929, changed-later 0, not-ours 0, refused 0. Jira's search a minute later: 0 items with
+the label. Nothing else touched those items in between. (The query stops at PLAT-22000 because items keep being created
+on our test site: PLAT-22400 now matches more than 20,000, and the app refuses a plan over its 20,000 limit.)
+
+**The run before it** (production app, 2026-12-13/14): one sentence and one card for **19,974 work items** (the card's
 count matched Jira's own count of the query). It started at 21:21 UTC; at 2,075 done it used up Jira's hourly allowance
 for apps, because each step re-counted every remaining item. We changed the counting (4.20.0: Jira's own count while
 more than 2,000 are left, the item-by-item count near the end) and resumed at 00:01 UTC. From there it ran about 66
@@ -160,12 +174,17 @@ to 50.)
 ## Safety
 - Planning changes nothing. A job runs only from its own Accept card, carrying the plan's own words, from the Undo
   button on the jobs page (Jira admins only), or from "Put back now" on the recent changes page after its plan is shown.
-- A plan fixes its items: an item that starts matching later is not touched, and one found no longer matching when its
-  turn comes is left alone. The receipt counts both.
+- A plan fixes its items: an item that starts matching later is not touched. For label, field and status jobs, one found
+  no longer matching when its turn comes is also left alone; the receipt counts both. (Comment, work-log, link and
+  watch jobs act on the fixed list as planned.)
 - A permanent delete needs words you type yourself. "Delete" alone archives instead (undoable where Jira allows
   archiving).
 - One job can't run twice at once (an atomic lock in Forge storage).
-- Heavy Lifter never stores who asked for a job. A job's own words (queries, comment text, lines) are stored only
+- Accepting an undo closes its job for good: "continue" on the original job is refused from then on, so a stray word
+  in the chat can never put back what the undo removed. To make that change again, make a new plan. An undo plan made
+  before the job ran further is refused when you accept it ("ask me to undo the job again"), so an undo never misses
+  part of the job; and an undo waits while Jira is still working on any part of the job.
+- Heavy Lifter never stores who asked for a job. A job's own words (queries, comment text, lines to create) are stored only
   encrypted, under a key that exists only in your chat's plan ID; each plan expires 30 days after it was last saved. The change page never
   sees those words: its link carries only the job's short id, and it reads before → after from Jira's own history, as the
   person looking.
@@ -201,8 +220,46 @@ shows it); a key Confluence doesn't know is named back to you, with the spaces y
   start cannot reliably identify the undo's own change. Heavy Lifter orders history by Jira's timestamps; if those
   timestamps were out of order (for example clocks disagreeing by more than about 2 seconds), an item could be wrongly
   left alone as "changed again", or put back over a later change.
-- Two people with the same display name are told apart by a short tag made from their account ("Sam Lee [3f9a]"), shown
-  in the answer only; Heavy Lifter stores no names or account ids.
+- Undo finds a job's own changes in Jira's history inside the job's time window. When Jira gives no item list for one of
+  its bulk tasks (it can end part-way with none), every item the task was given is checked that way, so a change of the
+  same value that you made by hand inside that window, on an item the task was given, is taken back with the job. If
+  Jira cannot report a task at all, undo waits for it as long as Jira keeps task records (14 days); after that the task's
+  window is taken as one hour from when it was sent, which can be too wide or too narrow.
+- A job whose run was cut off mid-step 24 times in a row, faster than Forge clears expired locks, reads as "busy" until
+  Forge clears them (it documents up to 48 hours).
+- In undo and change answers, two people with the same display name are told apart by a short tag made from their
+  account ("Sam Lee [3f9a]"), shown in the answer only; Heavy Lifter stores no names or account ids. When you name a
+  person to assign and two share that name, Heavy Lifter asks which one and changes nothing; if their full names are
+  identical too, assign that item in Jira.
+- Sprint and release names are stored as you typed them (they are not encrypted like queries and comment text).
+- A comment job marks each comment it posts with the job's own stamp (a Jira comment property: a code made from the job
+  id, nothing personal). Undo removes exactly the comments carrying that stamp, reading every page of comments (up to
+  20 pages on one item - 2,000 comments when Jira gives 100 a page; past that the item is named, not guessed). A job comment someone edited after the job is left and
+  named. The stamp is visible to anyone who can read the comment's properties and only shows which comments came from
+  one Heavy Lifter job.
+- Jira's comment delete has no "delete only if unchanged" option. Undo reads each comment again right before deleting it
+  (old and new jobs alike), so an edit made while undo runs is kept and named. An edit that lands after that last read
+  but before Jira carries out the delete (a window of one request, network delay included) could still be deleted, and
+  Heavy Lifter cannot bring a deleted comment back.
+- A comment, work log or link counts as undone only when Jira itself answers that it deleted it. Jira answers "not
+  found" both for a deleted entry and for one you are not allowed to see, and lists only the entries you may see. So
+  when Jira answers "not found" at that last read or to the delete, or when a delete was sent but Jira's answer was
+  lost, the item is not counted and the receipt names it as "could not be confirmed as removed", to check by hand.
+  Known limit: this memory of unanswered deletes lives in the undo's own saved plan, so it can be lost in rare
+  combinations - an unanswered delete followed by the undo being cut off before it saved, or by the undo's saved plan
+  expiring and a fresh undo being started. In that case an item holding a second copy of the job's comment could be
+  counted undone when Jira confirmed only the later delete. Each of these needs a lost network answer first; check the
+  items by hand if an undo reported a connection problem.
+- When Jira loses its reply to a comment post, "continue" reads the item's comments twice before posting again. If Jira
+  shows that comment only after both reads, the job posts it a second time; undo then removes both copies and says so.
+- Comment jobs started before Heavy Lifter Jira 4.27.0 have no stamp. Their undo matches your comments with the job's
+  text from the job's time, reading every page the same way. An item with two or more such comments is left alone and
+  named, because Heavy Lifter cannot tell which one the job wrote; a job comment edited afterwards (words or formatting)
+  is left and named. A same-text comment you wrote by hand within the job's time, on an item where the job's own comment
+  is gone, is taken as the job's.
+- When Jira loses its reply to a create request, Heavy Lifter looks the lines up by the job's own stamp among the items
+  you created in that project. Jira's search must list them within 15 minutes; if it lags longer, or if a different
+  person continues your create job, a line can be created twice or left out of its undo.
 - Undo can't reverse a permanent delete, or starting or completing a sprint. Undo of created or copied items, and of
   raised service requests, archives them, which needs a Premium/Enterprise plan and Jira admin rights (the plan says so
   before you accept); it cannot unsend notifications Jira already sent.

@@ -428,11 +428,18 @@ async function undoPlan(payload) {
   if (!src) return { ask: 'Which job should I undo? Give me its planId.' };
   if (src.broken) return { blocked: src.broken };
   if (src.kind === 'undo') return { cannotUndo: 'That job was itself an undo. To reverse it, ask for the original change again.' };
+  // v2.9.2 (Codex second pass, new P1): an undo that FINISHED but left pages Confluence refused (or that never read back)
+  // is not "already undone": a new undo may retry exactly those pages. Pages edited after the job stay left alone - the
+  // retry only covers the refused / unconfirmed ones, and each page is still checked against its version before writing.
+  let retryOnly = null;
   if (src.undoPlanId) {
     const prev = await kvs.get(`plan:${src.undoPlanId}`);
-    if (prev && prev.status === 'done') return { cannotUndo: `That job was already undone (plan ${src.undoPlanId}).` };
+    const leftOver = prev ? [...(prev.refused || []), ...(prev.vstuck || [])].map(String) : [];
+    if (prev && prev.status === 'done' && !leftOver.length) return { cannotUndo: `That job was already undone (plan ${src.undoPlanId}).` };
+    if (prev && prev.status === 'done') retryOnly = new Set(leftOver);
   }
-  const items = src.kind === 'replace' ? src.changed : src.kind === 'labels' ? src.changed : src.created;
+  const allItems = src.kind === 'replace' ? src.changed : src.kind === 'labels' ? src.changed : src.created;
+  const items = retryOnly ? (allItems || []).filter((x) => retryOnly.has(String(x.id))) : allItems;
   if (!(items || []).length) return { nothingToUndo: 'That job changed nothing, so there is nothing to undo.' };
   if (src.kind === 'labels' && src.sealedNoKey) return { ask: 'That job\'s label is sealed with a key that only the chat which ran it holds. Undo it from that chat.' };
   const rand = newRand();
@@ -616,7 +623,8 @@ async function verifyAll(plan, rand, deadline) {
 }
 
 // v2.9.1 (Codex final audit P1-6): pages left alone or edited again are NAMED by their page id, as the guide promises.
-const pageIds = (ids) => `page ids: ${ids.slice(0, 10).map(String).join(', ')}${ids.length > 10 ? `, and ${ids.length - 10} more` : ''}`;
+// v2.9.2 (Codex second pass): EVERY id, never "and N more" - a page that is not named cannot be found.
+const pageIds = (ids) => `page ids: ${ids.map(String).join(', ')}`;
 
 /** Read back what the job did and say it plainly. v4: every changed page is re-read, and "finished" depends on it. */
 async function receiptOf(plan, rand, deadline = Date.now() + 3000) {
@@ -676,7 +684,9 @@ async function runJob(planId) {
     plan.status = r.finished ? 'done' : 'partial';
     plan.lastReceipt = { receipt: r.receipt, finished: r.finished };
     plan.leaseUntil = 0;
-    if (plan.kind === 'undo' && r.finished) await markUndone(plan.source, rand);
+    // v2.9.2 (Codex second pass): the job is marked undone only when every page really came back - a refused or
+    // unconfirmed page leaves it open for a retry.
+    if (plan.kind === 'undo' && r.finished && !(plan.refused || []).length && !(plan.vstuck || []).length) await markUndone(plan.source, rand);
     await savePlan(planId, plan);
     return { ...r, planId };
   } finally { if (plan.leaseUntil) { plan.leaseUntil = 0; await savePlan(planId, plan).catch(() => {}); } await dropLock(planId); }

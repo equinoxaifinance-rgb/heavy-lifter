@@ -1,6 +1,6 @@
 # Heavy Lifter — judges' guide
 
-> Updated 2026-12-15. Production: Jira app 4.35.0 (deployed 2026-12-15 and tested live on our test site that day:
+> Updated 2026-12-15. Production: Jira app 4.36.0 (deployed 2026-12-15 and tested live on our test site that day:
 > label, priority and status jobs and their undos; comment, work-log and link jobs and their undos; a 283-item job; an
 > edited comment and an edited work log, each kept by undo; a refused delete; a comment hidden from the person undoing;
 > two undos of one job from two chats),
@@ -93,7 +93,8 @@ Rovo agents' Jira bulk actions as limited to 20 work items at a time; one Heavy 
   changes made by the person undoing, so undo a job as the person who ran it; anyone else is told to ask them.
 - *Who changed the labels on ABC-1, ABC-2 and ABC-3 in the last 3 hours, and what did they change?* — read-only: who changed
   which field on how many items, automation accounts marked, straight from Jira's own history (up to 1,000 items; the 10
-  largest groups are shown). Each group shown comes with the exact inputs to put it back.
+  largest groups are shown). Each group shown whose field can be put back (labels, priority, assignee, due date, status,
+  parent) and whose author can be identified comes with the exact inputs to put it back.
 - *Put back the label changes Automation for Jira made on those items* — undo changes made by **anyone**, not only Heavy
   Lifter: labels, priority, assignee, due date, status or parent. One card. Every change in that window is undone (or only
   one named person's); an item changed again since is left alone and named. Try it: add a label to ABC-1 by hand, then
@@ -287,6 +288,11 @@ shows it); a key Confluence doesn't know is named back to you, with the spaces y
   items (the answer says when more exist) and show the 50 largest groups; lists show up to 1,000 items with the total
   (exact up to 200,000, "at least" past that) and say when the list is not complete; release notes list up to 200 items
   and give Jira's quick (approximate) totals.
+- Undo of a work-log job finds the job's entry by your account and the job's exact start time (to the millisecond; one
+  start time for the whole job). An entry you logged by hand with that exact same start time would be taken as the job's.
+- A comment counts as edited when its words, its formatting marks (bold, italic, code, links) or its structure differ
+  from what the job posted. A change only to an attribute such as text colour is not detected, so such a comment could
+  be removed by undo.
 - Undo of a link removes the link the job made, and undo of a watch change reverses it, as they stand: neither carries
   anything to edit, so there is no "changed after the job" check for them. Undoing "release a version" that moved
   unfinished items to another version leaves those items in the version they were moved to (the undo plan says so).

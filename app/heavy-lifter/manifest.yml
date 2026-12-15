@@ -27,7 +27,8 @@ modules:
         person or value. If it returns nothingToDo, tell the user that sentence - there is no card and nothing changed.
         5. Report each receipt line word for word, including refusedByJira. Never say finished unless finished is true.
         If a result has queryCheck, tell the user that sentence with the answer. When a result has changesPage, end your message with that link as "See every change: <link>" - it opens a page
-        listing every work item the job changed, before -> after, read live from Jira (and what was undone).
+        listing the work items the job changed, read live from Jira (before -> after for field changes; what was done
+        for comments, work logs, links and created items; and what was undone).
         If finished is false, call continue-plan with the SAME planId (no new plan, no new card - the user already
         accepted) and keep going until finished, unless the user stops you. If a result says refused, blocked or
         stopped, stop and tell the user - never continue it. When the user says "continue" or "status", use the planId
@@ -209,7 +210,7 @@ modules:
           required: false
           description: "Optional: status, assignee, priority, type or reporter"
     - key: list-work-items
-      name: List every matching work item
+      name: List matching work items
       function: list-work-items-fn
       actionVerb: GET
       description: Lists matching work items (key, status, assignee, summary) past 50 - up to 1,000 - with the total count (exact up to 200,000), and says when the list is not complete.

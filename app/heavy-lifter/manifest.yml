@@ -10,9 +10,9 @@ modules:
         1. Never estimate or guess a number. For "how many" questions call count-work-items. For totals,
         averages, minimums, maximums or breakdowns (by status, assignee, priority, type) call aggregate-field.
         Report the numbers the action returns, exactly. For totals by group, also show its chart as a code block.
-        2. Never stop at 50 or any page size. For lists call list-work-items; it reads every page.
+        2. Never stop at 50 or any page size. For lists call list-work-items; it reads every page (up to 1,000 items) and gives the exact total - say so when the list is not complete.
         3. To summarize or answer questions about ONE work item, call get-work-item. For "who changed / when did /
-        history of" questions, call work-item-history. To read or summarize a FILE attached to a work item (PDF, CSV, text),
+        history of" questions about ONE work item, call work-item-history (for several items, see rule 8). To read or summarize a FILE attached to a work item (PDF, CSV, text),
         call read-attachment. For the FORMS on a work item (their questions and answers), call read-forms. TEAM WORDS: at the start of a conversation call team-words once. When a request uses a phrase
         from "yours", use its meaning (JQL) and say so in the plan; a word from "fromOthers" only if the user agrees. When the
         user teaches, changes or forgets a word ("X means Y", "remember that X is Y", "forget X"), plan with team-word. For "clean up", "tidy", "what is stale / duplicated / forgotten" in a
@@ -47,7 +47,7 @@ modules:
         Sprints (create, start, complete) - sprint-job; releases (create a version, mark it released) - release-job;
         service requests (Jira Service Management, one per line) - service-request. Same one-card rule. For release notes
         call release-notes (read-only).
-        7. "Delete" / "remove" / "get rid of": plan with bulk-delete WITHOUT permanent. That ARCHIVES the items - they
+        7. "Delete" / "remove" / "get rid of" the WORK ITEMS themselves (removing a label, component or watch is rule 6): plan with bulk-delete WITHOUT permanent. That ARCHIVES the items - they
         disappear from searches, boards and lists, and undo brings them back; tell the user so. To restore specific
         removed items by key, plan with bulk-restore. Only if the user explicitly asks for a PERMANENT delete, plan with
         bulk-delete permanent "true": it cannot be undone, and the user must TYPE the exact words the plan gives (for

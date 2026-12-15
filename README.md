@@ -1,8 +1,9 @@
 # Heavy Lifter — judges' guide
 
-> Updated 2026-12-15. Production: Jira app 4.30.0 (deployed 2026-12-15 and tested live on our test site that day:
+> Updated 2026-12-15. Production: Jira app 4.32.0 (deployed 2026-12-15 and tested live on our test site that day:
 > label, priority and status jobs and their undos; comment, work-log and link jobs and their undos; a 283-item job; an
-> edited comment; a refused delete; a comment hidden from the person undoing; two undos of one job from two chats),
+> edited comment and an edited work log, each kept by undo; a refused delete; a comment hidden from the person undoing;
+> two undos of one job from two chats),
 > Confluence app version 2 (deployed 2026-12-14). Install: [Heavy Lifter for Jira](https://developer.atlassian.com/console/install/16662823-3fe8-40d8-8412-15f324a04a74?signature=AYABeDGfk2eluTbAr60KqAxKt%2FQAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBLTg%2F8J%2B8rX%2BzgRiSqgFNiAAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDI1lpHXTz%2BI1OY7lAQIBEIA7NW23%2BCuAe6bYc2UOFonJmp8l4AbSnduR7z%2B6CcVI6z%2Ffz2TDaqcte71XnKlr068pnWnBcU0WY%2FWuDewAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgG7emDe7Ij0eOtDNCm%2BxvzkAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMkDl9I0Sq%2BiUNuH1KAgEQgDtLajZI0z2hFtNskedd8sXxTqZZCgRE040atRUExtul9ax%2Bf%2FcitTo6VUPQDzE1SUI%2B1hdSu3ck23l3fwAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAenKu10Tvp290d474KouICIAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAxfVj%2FeCJ4jpjVNryICARCAO1ur5gtRLVLtodqPWzfpTXWz0weknDgiIJ1rZGOT0pdZW3V1OJTeSprQSZliYxWWRlL%2BwlxuE3pGorWZAgAAAAAMAAAQAAAAAAAAAAAAAAAAABdP73K576dHP1KiypUUv5X%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADKuO1b9zIUwccdRUSy%2FkUbcwA7ZIEWJ%2BHBrGn5pMh%2FrFSD%2BycjtgLYMMXasonKAeqSVC8iqTBo1XiNqI7spgz5Xf5g%3D&product=jira) · [Heavy Lifter for Confluence](https://developer.atlassian.com/console/install/c76898c9-071a-4a6f-9f2d-46e1c2cab230?signature=AYABeKIDqO2JdinN7TSwJ2fFHG4AAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBPjRzTK7uzneurKBRBmHMfAAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDGwe2Nkz6PpYkwaTrAIBEIA7paKnJKeaDsJ9kFZPXSjs92B66aqzgF0QM%2BnfuNigUCy1xtgJTh8%2Fbq0xb66M0IxemLaP9lf7iVJy%2FzYAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgHN7ko4wqVSmJmtPlSdPgBwAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMbsaCdpbTCByUXeK8AgEQgDvpMjY%2B3dAeI2di1ZZxBIWojwV41Kcs012dmKMGQNSgBve5tJ52mpWxQnIOQ9308Ie9BPAMo47BllIC9wAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEATerbegHcD8h%2B3EQEDgfBhcAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAxMG8DWfUr%2FxZCH0ekCARCAO8en7Q2XmCdoU2iV5QzYQA7Mxf7Sk3mY4sLl1AKJnTE%2BkqVTgd39Xu8pDuxjuJEi15Id46B8LdYdD8HOAgAAAAAMAAAQAAAAAAAAAAAAAAAAADBzFgminuIbhS5yKEDJs7D%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADIqsKqCK3rCNW0c884Qr6m6d6WyIFcj0FNvuamzuOYL7il5vz2FUkQ7%2BSm9H3rE3Zlvlc4qvX5tCVUBuoAx5DfG4%2FM%3D&product=confluence).
 
 **One sentence. One approval. 19,929 work items changed, Jira confirmed every one, and one undo put every one back.**
@@ -27,7 +28,7 @@ you afterwards exactly what it changed. Every Heavy Lifter change runs through t
 | 2. **One card** | Rovo shows ONE Accept/Decline card. The words Rovo sends back when you accept must be the plan's own words, or nothing runs. | No "shall I go ahead?" loops, and no job runs that you didn't see. |
 | 3. **Run as you** | Every change is made with your own Jira permissions. One job can't run twice at once. A long job resumes where it stopped. | Nothing you couldn't do yourself, and a stopped job picks up where it left off instead of starting over. |
 | 4. **Check** | After a label, field or status job, Jira is searched again and the receipt says what is true now ("Verified in Jira just now: …"). For comments, work logs, links and watches it counts what Jira accepted. | It doesn't report a change Jira didn't confirm. |
-| 5. **Undo + paper trail** | "undo that" puts back each item's old value from Jira's own history and leaves alone any item whose same field was changed after the job. The answer links to a page listing the items, before → after, and what was undone. | You can check it, and reverse it where Jira allows. |
+| 5. **Undo + paper trail** | "undo that" puts back each item's old value from Jira's own history and leaves alone any item whose same field was changed after the job; a job's comment or work log that someone edited afterwards is kept and named. (A link is removed and a watch change reversed as they stand; see "Honest limits" for these and for releases.) The answer links to a page listing the items, before → after, and what was undone. | You can check it, and reverse it where Jira allows. |
 
 Read-only questions (counts, totals, backlog clean-up, reading files and forms) skip the card: they change nothing.
 
@@ -55,7 +56,7 @@ nobody uses yet, like `hl-test`, so you can see exactly what the app did.
 
 | # | Type in Rovo chat (with your own project and keys) | What you should see |
 |---|---|---|
-| 1 | *How many open work items are in ABC, by status?* | An exact count from Jira (read-only), not an estimate. |
+| 1 | *How many open work items are in ABC, by status?* | An exact count from Jira (read-only, up to 200,000 items), not an estimate. |
 | 2 | *Add the label hl-test to ABC-1, ABC-2 and ABC-3* | ONE card with the count and the first before → after lines. Accept → a receipt checked against Jira, and a **See every change** link. |
 | 3 | Open **See every change** | A Jira page: each item, before → after, when, and what it holds now. It only shows items you can open. |
 | 4 | In Jira, open **ABC-2** and add any other label to it by hand (for example `keep-me`). | Your own edit, after the job. |
@@ -69,7 +70,8 @@ Rovo agents' Jira bulk actions as limited to 20 work items at a time; one Heavy 
 - *Clean up the ABC backlog: what's stale, duplicated or unowned?* — read-only report computed by code (looks at up to the
   3,000 oldest open items; "stale" = not updated for 90 days; duplicates are "likely", by shared words).
 - *What does the file on ABC-1 say?* [a PDF or text file attached to the item, up to 2 MB / 20 pages] — the file's own
-  text. A scanned PDF with no text layer is reported as such.
+  text, up to its first 15,000 characters (marked when cut), read within about 18 seconds (the pages read are reported). A
+  scanned PDF with no text layer is reported as such.
 - *What does the form on ABC-1 say?* [Jira or JSM forms on the item] — the form's answers.
 - *Remember: urgent means priority = High* — a **team word**, saved as a Jira filter you own. It's private to you unless
   you say to share it with everyone on the site. A new chat uses it and says so. *Forget the team word urgent* retires it.
@@ -81,7 +83,9 @@ Rovo agents' Jira bulk actions as limited to 20 work items at a time; one Heavy 
   *write release notes for version 1.0*. Starting or completing a sprint can't be undone; the card says so.
 - Service requests [Jira Service Management] — one request per line.
 - **Jira Settings → Apps → Heavy Lifter jobs** [admins] — recent jobs on the site (up to 200, from the
-  first 2,000 stored plans) with their recorded results, each with an Undo that shows its plan first.
+  first 2,000 stored plans) with their recorded results, each with an Undo that shows its plan first. A comment job's
+  words are sealed with a key only the chat that ran it holds, so undo a comment job from that chat (the page says so).
+  From another chat, Heavy Lifter asks for the job's Plan ID (shown on the job's card).
 - *Who changed the labels on ABC-1, ABC-2 and ABC-3 in the last 3 hours, and what did they change?* — read-only: who changed
   which field on how many items, automation accounts marked, straight from Jira's own history (up to 1,000 items). Each
   group comes with the exact inputs to put it back.
@@ -272,6 +276,12 @@ shows it); a key Confluence doesn't know is named back to you, with the spaces y
   items and what was done to each; items Jira refused are left off and counted. Sprint, release, move and export jobs have
   no per-item table.
 - Field changes cover the fields listed above; other custom fields are not edited (they can be totalled when numeric).
+- Read-only answers have sizes: counts are exact up to 200,000 items; totals, averages and breakdowns read up to 10,000
+  items (the answer says when more exist) and show the 50 largest groups; lists show up to 1,000 items with the exact
+  total and say when the list is not complete.
+- Undo of a link removes the link the job made, and undo of a watch change reverses it, as they stand: neither carries
+  anything to edit, so there is no "changed after the job" check for them. Undoing "release a version" that moved
+  unfinished items to another version leaves those items in the version they were moved to (the undo plan says so).
 - Confluence find and replace matches text exactly as written. Words split by formatting (half bold) count as "no exact
   match" and are left alone, never guessed.
 - Confluence has no "delete only if unchanged" call. Undo of "create pages" checks that each page is unedited, then moves

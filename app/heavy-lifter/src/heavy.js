@@ -2874,6 +2874,16 @@ async function undoOneWorklog(src, id, me) {
   if (!r.ok) return { result: `retry:${r.status}` };
   const w = ((await r.json()).worklogs || []).find((x) => (!me || (x.author || {}).accountId === me) && Date.parse(x.started) === Date.parse(src.started));
   if (!w) return { skip: 'not-changed-by-job' };
+  // v31k42 (live test 2026-12-15: a work log a teammate edited after the job - 30m changed to 45m - was deleted by undo).
+  // Jira stamps "updated" on every edit (a job's own entry reads updated = created, measured live), so an edited entry is
+  // left as it is and named. It is read again right before the delete, like a job comment, so a late edit is kept too.
+  const edited = (x) => toMs(x.updated) - toMs(x.created) > 2000;
+  if (edited(w)) return { skip: 'changed-later' };
+  let g;
+  try { g = await api.asUser().requestJira(route`/rest/api/3/issue/${id}/worklog/${w.id}`); } catch { return { result: 'retry:network' }; }
+  if (g.status === 404) return { skip: 'unsure' };
+  if (!g.ok) return { result: okOrRefused(g) };
+  if (edited(await g.json())) return { skip: 'changed-later' };
   return deleteByRule(route`/rest/api/3/issue/${id}/worklog/${w.id}`);
 }
 /** Undo one link: remove the link this job made (same type, same other item, same direction). */
@@ -4512,7 +4522,9 @@ export async function listJobs() {
   const undone = new Set();
   const partly = new Set(); // v29d: undone except items the undo left alone (changed since, refused, stuck)
   for (const { id, p } of plans) {
-    const leftBy = (u) => ((u.later || []).length + (u.refused || []).length + (u.stuck || []).length + (u.unreadable || []).length + (u.notOurs || 0)) > 0; // v31k12: not-ours = not undone
+    // v31k42 (twenty-sixth Codex audit): the same left-behind buckets the undo gate counts - items whose removal Jira never
+    // confirmed, and comment items left as ambiguous or too large to read, are not "undone".
+    const leftBy = (u) => ((u.later || []).length + (u.refused || []).length + (u.stuck || []).length + (u.unreadable || []).length + (u.notOurs || 0) + (u.unconfirmedGone || []).length + (u.ambiguous || []).length + (u.tooMany || []).length) > 0; // v31k12: not-ours = not undone
     if (p.status === 'done' && p.source) (leftBy(p) ? partly : undone).add(planKey(p.source));
     if (p.status === 'done' && (p.args || {}).source) undone.add(planKey(p.args.source));
     if (p.undoneBy) undone.add(id);

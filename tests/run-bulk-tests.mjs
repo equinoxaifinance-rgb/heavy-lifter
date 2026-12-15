@@ -236,13 +236,14 @@ function makeJira(opts = {}) {
     if (wl && opts.method === 'POST') {
       const it = byRef(wl[1]); if (refuse.has(it.key)) return no(403);
       if ((cfg.noTimeTracking || new Set()).has(it.key)) return no(400, 'Time Tracking is disabled');
-      const b = JSON.parse(opts.body); const w = { id: String(++log.wseq || (log.wseq = 1)), author: { accountId: cfg.actor || 'user-1' }, started: b.started, timeSpentSeconds: 7200, created: Date.now() };
+      const b = JSON.parse(opts.body); const w = { id: String(++log.wseq || (log.wseq = 1)), author: { accountId: cfg.actor || 'user-1' }, started: b.started, timeSpentSeconds: 7200, created: Date.now() }; w.updated = w.created; // live Jira: a new entry reads updated = created
       (it.worklogs ||= []).push(w);
       if ((cfg.worklogLost || new Set()).has(it.key)) { cfg.worklogLost.delete(it.key); return no(502, 'gateway'); } // saved, answer lost
       return { ok: true, status: 201, json: async () => w, text: async () => '' };
     }
     if (wl) { const it = byRef(wl[1]); return ok({ worklogs: (it.worklogs || []).slice() }); }
     const wld = p.match(/^\/rest\/api\/3\/issue\/([A-Z]+-\d+|\d+)\/worklog\/(\d+)$/);
+    if (wld && (opts.method || 'GET') === 'GET') { const it = byRef(wld[1]); const w = (it.worklogs || []).find((x) => x.id === wld[2]); return w ? ok(w) : no(404); } // v31k42: one entry, read directly
     if (wld && opts.method === 'DELETE') { const it = byRef(wld[1]); const n = (it.worklogs || []).length; it.worklogs = (it.worklogs || []).filter((w) => w.id !== wld[2]); return n === it.worklogs.length ? no(404) : ok204; }
     // ---- links
     if (p === '/rest/api/3/issueLinkType') return ok({ issueLinkTypes: [{ id: '1', name: 'Blocks', outward: 'blocks', inward: 'is blocked by' }, { id: '2', name: 'Relates', outward: 'relates to', inward: 'relates to' }] });
@@ -3545,6 +3546,13 @@ async function runAttackFixSuite(modulePath) {
     e.jira.request = async (q, o, m) => { const r = await orig(q, o, m); if (delOne(it)(q, o) && ++dels === 1) { it.comments[it.comments.length - 1].body = { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Edited by hand' }] }] }; throw new Error('socket hang up'); } return r; };
     const u = await e.h.planUndoJob({ fromPlanId: p.planId }, e.ctx); await e.h.runPlan({ planId: u.planId, whatWillHappen: u.card }, e.ctx).catch(() => null);
     e.jira.request = orig; const ur = await go(e, u); rec80 = (ur && ur.receipt) || ''; left80 = it.comments.length; }
+  // AK89 (v31k42, found live 2026-12-15): a work log a teammate edited after the job (Jira stamps "updated") is left as it is
+  // and named on undo - never deleted.
+  e = await v7Env(modulePath, { n: 2 }); e.jira.refuse.clear(); let left89, rec89;
+  { const lp = await e.h.bulkLogWork({ jql: 'project = FAC', timeSpent: '30m' }, e.ctx); await e.h.bulkLogWork({ planId: lp.planId, dryRun: 'false' }, e.ctx);
+    const it = e.jira.issues[0]; it.worklogs[0].updated = it.worklogs[0].created + 12000; it.worklogs[0].timeSpentSeconds = 2700; // edited 12 s later
+    const u = await e.h.planUndoJob({ fromPlanId: lp.planId }, e.ctx); const ur = await go(e, u); rec89 = (ur && ur.receipt) || ''; left89 = [(it.worklogs || []).length, (e.jira.issues[1].worklogs || []).length]; }
+  check('AK89 an edited work log is kept and named; the unedited one is removed', left89[0] === 1 && left89[1] === 0 && /Undone: 1 of 2/.test(rec89) && /changed after the job/.test(rec89), S({ left89, rec89 }));
   check('AK80 a lost delete plus an edited copy: the item is named as unconfirmed AND as changed after the job', left80 === 1 && /Undone: 0 of 1/.test(rec80) && /could not be confirmed as removed/.test(rec80) && /changed after the job/.test(rec80), S({ left80, rec80 }));
   return results;
 }
@@ -5220,7 +5228,7 @@ try {
     ['word-403-as-meaning', [["    if (s.status !== 400) return friendlySearchError(e);", "    if (false) return friendlySearchError(e);"]], 'CX23'],
     ['partway-hidden', [["    : sent.length - visible > 0\n", "    : false\n"]], 'CX24'],
     ['partway-no-undo', [["      status: p.status === 'done' ? 'Finished' : p.status === 'stopped' && (p.done || 0) > 0", "      status: p.status === 'done' ? 'Finished' : false"]], 'CX24'],
-    ['partly-as-undone', [["    const leftBy = (u) => ((u.later || []).length + (u.refused || []).length + (u.stuck || []).length + (u.unreadable || []).length + (u.notOurs || 0)) > 0; // v31k12: not-ours = not undone", "    const leftBy = () => false;"]], 'CX25'],
+    ['partly-as-undone', [["    const leftBy = (u) => ((u.later || []).length + (u.refused || []).length + (u.stuck || []).length + (u.unreadable || []).length + (u.notOurs || 0) + (u.unconfirmedGone || []).length + (u.ambiguous || []).length + (u.tooMany || []).length) > 0; // v31k12: not-ours = not undone", "    const leftBy = () => false;"]], 'CX25'], // v31k42: re-anchored
     ['query-unchecked', [["    if (c.state === 'bad') {", "    if (false) {"]], 'CX26'],
     ['status-unchecked', [["    if (sc.state === 'bad') return { ask: `Jira does not know a status", "    if (false) return { ask: `Jira does not know a status"]], 'CX27'],
     ['sprint-unchecked', [["    if (sc.state === 'bad') return { ask: `Jira has no sprint called", "    if (false) return { ask: `Jira has no sprint called"]], 'CX28'],
@@ -5305,7 +5313,7 @@ try {
     ['delta-as-state', [["    if (delta) {", "    if (false) {"]], 'CX6'],
     ['card-all-or-nothing', [["  const lines = (Array.isArray(r.preview) ? r.preview : []).slice(0, 3).map((l) => (l.length > 110 ? `${l.slice(0, 107)}...` : l));\n  let pv = '';\n  for (const l of lines) { const next = pv ? `${pv.slice(0, -1)}; ${l}.` : ` For example: ${l}.`; if ((base + next).length > (pv ? 420 : Math.max(420, base.length + 125))) break; pv = next; } // v29r: one example always fits\n  return base + pv;\n", "  const pv = Array.isArray(r.preview) && r.preview.length ? ` For example: ${r.preview.slice(0, 3).join('; ')}.` : '';\n  return pv && (base + pv).length <= 420 ? base + pv : base;\n"]], 'CX7'],
     ['left-cached', [["    for (let k = 0; k < pieces && Date.now() < stopAt; k++) {", "    for (let k = 0; k < pieces && Date.now() < stopAt && typeof plan.leftBy[plan.leftPos] !== 'number'; k++) {"]], 'CX9'],
-    ['refused-departed-done', [["        const stillLack = (await exactCount(`${inSet} AND ${needsClause(plan)}`)).count;", "        const stillLack = (await exactCount(`${inSet} AND ${needsClause(plan)}${(plan.skipKeys || []).length ? ` AND issue not in (${plan.skipKeys.join(',')})` : ''}`)).count;"]], 'CX10'],
+    ['refused-departed-done', [["        const lack = (await collectIds(`${inSet} AND ${needsClause(plan)}`, SHARD)).ids;", "        const lack = (await collectIds(`${inSet} AND ${needsClause(plan)}${(plan.skipKeys || []).length ? ` AND issue not in (${plan.skipKeys.join(',')})` : ''}`, SHARD)).ids;"]], 'CX10'], // v31k42: re-anchored (v31k41 counts by ids)
     ['undo-ignores-later', [["    const skipU = undoSkip.has(String(x.key)) || undoSkip.has(String(x.id));", "    const skipU = false;"]], 'CX11'],
     ['no-chain', [["    if ((match.kind || 'labels') !== 'status') return e;", "    return e;"]], 'CX12'],
     ['reverse-needs-from', [["String(it.toString ?? '') === String(j.fromString ?? '')); // v27", "String(it.toString ?? '') === String(j.fromString ?? '') && String(it.fromString ?? '') === String(j.toString ?? '')); // v27"]], 'CX13'],
@@ -5401,7 +5409,7 @@ try {
     ['one-read-absent', [['    const g = await findStampedComment(id, plan.commentStamp, me);\n    if (g.hit) return { at: toMs(g.hit.created) || 0 };\n    return g.none ? false : null;', '    return false;']], 'AK55'],
     ['undo-first-copy-only', [['    for (const c of unedited) {', '    for (const c of unedited.slice(0, 1)) {']], 'AK56'],
     ['extra-copies-silent', [["  if (plan.sourceKind === 'comment' && rc > (plan.done || 0)) line +=", '  if (false) line +=']], 'AK56'],
-    ['copy-left-counted-done', [['      if (!ds.ok) return { result: okOrRefused(ds), removed, attempted: true, lost: lostAnswer(ds) }; // v31k28', '      if (!ds.ok) break; // v31k28']], 'AK59'],
+    ['copy-left-counted-done', [["      if (!ds.ok) return { result: okOrRefused(ds, 'no-delete-right'), removed, attempted: true, lost: lostAnswer(ds) }; // v31k28", '      if (!ds.ok) break; // v31k28']], 'AK59'], // v31k42: re-anchored
     ['removed-not-counted', [['          if (r.removed) plan.removedComments =', '          if (false) plan.removedComments =']], 'AK59'],
     ['cleanup-forgotten', [["          if ((r.skip === 'not-changed-by-job' && ((plan.cleanupStarted || []).includes(String(items[j].key)) || lostHere)) || r.skip === 'unsure' ||", "          if (r.skip === 'unsure' ||"]], 'AK61'],
     ['hidden-counted-undone', [["          if ((r.skip === 'not-changed-by-job' && ((plan.cleanupStarted || []).includes(String(items[j].key)) || lostHere)) || r.skip === 'unsure' ||", "          if (r.skip === 'not-changed-by-job' && ((plan.cleanupStarted || []).includes(String(items[j].key)) || lostHere)) plan.done++; else if (r.skip === 'unsure' ||"]], 'AK70'], // v31k33
@@ -5409,6 +5417,7 @@ try {
     ['legacy-delete-404-ok', [["  if (d.status === 404) return { skip: 'unsure', attempted: true, lost: true }; // v31k33", "  if (d.status === 404) return { result: 'ok', attempted: true }; // v31k33"]], 'AK69'],
     // v31k34 (twentieth Codex audit): each fix, broken on purpose, must fail its test.
     ['lost-delete-hidden', [[" || (r.result === 'ok' && lostHere)) {", ") {"]], 'AK73'],
+    ['worklog-edit-ignored', [['  if (edited(w)) return { skip: \'changed-later\' };', '  if (false) return { skip: \'changed-later\' };'], ['  if (edited(await g.json())) return { skip: \'changed-later\' };', '  if (false) return { skip: \'changed-later\' };']], 'AK89'], // v31k42
     ['fresh-undo-forgets', [['      if (pv && !pv.broken) carry =', '      if (false) carry =']], 'AK79'], // v31k36
     ['lost-edited-unnamed', [['            if (lostHere && !(plan.unconfirmedGone', '            if (false && !(plan.unconfirmedGone']], 'AK80'], // v31k36
     ['killed-call-not-lost', [["    if (['comment', 'worklog', 'link'].includes(plan.sourceKind)) plan.lostDelete", '    if (false) plan.lostDelete']], 'AK77'], // v31k35
@@ -5420,7 +5429,7 @@ try {
     ['delete-without-reread', [["      if (canonAdf(nowC.body) !== canonAdf(adf(src.text))) { editedSince++; continue; }", '']], 'AK62'],
     ['legacy-delete-without-reread', [["  if (canonAdf((await g.json()).body) !== canonAdf(adf(src.text))) return { skip: 'changed-later' };", '']], 'AK63'],
     ['reread-404-as-gone', [["      if (gs.status === 404) return { skip: 'unsure', removed, attempted: sent };", '      if (gs.status === 404) continue;']], 'AK64'], // v31k32
-    ['legacy-reread-404-ok', [["  if (g.status === 404) return { skip: 'unsure' };", "  if (g.status === 404) return { result: 'ok' };"]], 'AK65'],
+    ['legacy-reread-404-ok', [["  if (g.status === 404) return { skip: 'unsure' }; // v31k32/v31k33", "  if (g.status === 404) return { result: 'ok' }; // v31k32/v31k33"]], 'AK65'], // v31k42: anchored on the older-job line only
     // v31k34: 'failed-read-starts-cleanup' (AK66) retired. Since v31k33 nothing is counted undone without Jira's own 2xx, so
     // marking a failed read as a started cleanup can no longer credit anything; it only picks which of two non-counting
     // names the item gets. The harm it guarded is caught by hidden-counted-undone (AK70), cleanup-forgotten (AK61) and

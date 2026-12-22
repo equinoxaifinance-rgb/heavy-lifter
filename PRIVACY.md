@@ -1,6 +1,6 @@
 # Heavy Lifter — Privacy Policy
 
-*Last updated: 12 December 2026.*
+*Last updated: 22 December 2026.*
 
 Heavy Lifter is a Rovo agent for Jira, with a companion agent for Confluence. Both run on Atlassian Forge, inside
 Atlassian's own cloud. This policy says what they do with your data.
@@ -55,6 +55,12 @@ link can open it, and it shows them only the work items they can already open in
 read live from Jira's own history, as the person looking. If they can open none of the job's items, the page shows
 nothing about the job. The link carries only the job's short ID, never the key to its sealed words, so the page cannot
 show the job's query or text. The page stores nothing.
+
+The Confluence companion has the same kind of page (from version 2.7.0). Each answer about a Confluence job links to it.
+It lists each page that one job changed: what the job did there, whether it was undone since, and the page's labels and
+version as Confluence shows them now, all read live as the person looking. Pages they cannot open are only counted,
+never named. Like the Jira page, its link carries only the job's short ID, it cannot show the job's sealed words
+(search, label or replacement text), and it stores nothing.
 
 ## What leaves Atlassian
 The app itself sends nothing outside Atlassian: it only calls Jira and Confluence on your own site, through Forge, and it

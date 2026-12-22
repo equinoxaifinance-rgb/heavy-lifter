@@ -12,10 +12,13 @@ import ForgeReconciler, {
 import { invoke } from '@forge/bridge';
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+// v31k47c (2026-12-19): 15 and 30 minutes added - the server already reads "15m" (parseWhen), and an hour can hold an
+// earlier, already-reset batch of changes that would crowd the groups someone is looking for.
 const WINDOWS = [
-  { label: 'Last hour', value: '1h' }, { label: 'Last 3 hours', value: '3h' }, { label: 'Last 24 hours', value: '24h' },
+  { label: 'Last 15 minutes', value: '15m' }, { label: 'Last 30 minutes', value: '30m' }, { label: 'Last hour', value: '1h' }, { label: 'Last 3 hours', value: '3h' }, { label: 'Last 24 hours', value: '24h' },
   { label: 'Last 3 days', value: '3d' }, { label: 'Last 7 days', value: '7d' }
 ];
+const DEFAULT_WINDOW = WINDOWS.find((w) => w.value === '24h'); // the page still opens on the last 24 hours
 const FIELDS = [
   { label: 'Every field', value: '' }, { label: 'Labels', value: 'labels' }, { label: 'Priority', value: 'priority' },
   { label: 'Assignee', value: 'assignee' }, { label: 'Due date', value: 'due date' }, { label: 'Status', value: 'status' },
@@ -31,7 +34,7 @@ function App() {
   const context = useProductContext();
   const projectKey = context && context.extension && context.extension.project ? context.extension.project.key : '';
   useEffect(() => { if (projectKey && !jql) setJql(`project = "${projectKey}"`); }, [projectKey]);
-  const [win, setWin] = useState(WINDOWS[2]);
+  const [win, setWin] = useState(DEFAULT_WINDOW);
   const [field, setField] = useState(FIELDS[0]);
   const [scan, setScan] = useState(null);       // the what-changed answer
   const [busy, setBusy] = useState(false);
@@ -123,7 +126,7 @@ function App() {
       <Inline space="space.200">
         <Stack space="space.050">
           <Label labelFor="hl-win">Time</Label>
-          <Select inputId="hl-win" options={WINDOWS} value={win} onChange={(o) => setWin(o || WINDOWS[2])} />
+          <Select inputId="hl-win" options={WINDOWS} value={win} onChange={(o) => setWin(o || DEFAULT_WINDOW)} />
         </Stack>
         <Stack space="space.050">
           <Label labelFor="hl-field">Field</Label>

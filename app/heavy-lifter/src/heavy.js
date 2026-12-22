@@ -2571,8 +2571,15 @@ function planRevertOutside(src, histories, force = false) {
   const matches = (it) => (field === 'IssueParentAssociation' ? (it.field === 'IssueParentAssociation' || it.fieldId === 'parent') : String(it.fieldId || it.field || '') === String(field));
   const entries = (histories || []).map((h) => ({ h, it: (h.items || []).find(matches) })).filter((x) => x.it); // newest first
   const hit = (x) => toMs(x.h.created) >= from && toMs(x.h.created) <= to && (!src.author || (x.h.author || {}).accountId === src.author);
-  const oldest = entries.map((x, i) => (hit(x) ? i : -1)).filter((i) => i >= 0).pop();
-  if (oldest === undefined) return { skip: 'not-changed-by-job' };
+  if (entries.findIndex(hit) < 0) return { skip: 'not-changed-by-job' };
+  // v31k47 (live 2026-12-19, "0 of 3"): an automation added a label at 06:11, a person removed it at 06:21, the automation
+  // added it again at 06:51. The recent-changes group spans 06:11-06:51, and the old rule counted the person's 06:21 edit
+  // as "changed again since", so nothing was put back although the automation's change was the newest on every item. Now
+  // only what the window's changes still OWN is put back: labels label by label (planRevertOutsideLabels), other fields
+  // the latest unbroken run of matching changes. A change by anyone else AFTER that still leaves the item alone.
+  if ((src.kind || 'labels') === 'labels') return planRevertOutsideLabels(entries, hit, force);
+  let oldest = entries.findIndex(hit);
+  while (oldest + 1 < entries.length && hit(entries[oldest + 1])) oldest++;
   const it = entries[oldest].it;
   // v30d (Codex #1): labels put back only what the window itself added / removed (start = before the oldest matching change,
   // end = after the newest one), so a label someone else adds while the undo runs is never wiped by a whole-set write.
@@ -2598,6 +2605,38 @@ function planRevertOutside(src, histories, force = false) {
   return { skip: 'changed-later', by: since[0].h.author || {}, witnessed: since.some((x) => toMs(x.h.created) - newestHitMs >= LATER_WITNESS_MS) };
 }
 const LATER_WITNESS_MS = 2000; // the same 2 s band the changes page uses for "(not known)"
+
+/** v31k47: an outside undo of LABELS, label by label. For each label a matching change added or removed, follow that
+ *  label's own history from its newest matching change back through the unbroken run of matching changes to it; what the
+ *  label was before that run is what it goes back to. If anyone else changed one of those labels AFTER its newest
+ *  matching change, the whole item is left alone and named ("changed again since") - never a partial put-back - unless
+ *  force. Labels the window never touched are never written (per-label add/remove ops only, see applyRevert). */
+function planRevertOutsideLabels(entries, hit, force = false) {
+  const diff = (it) => { const f = splitLabels(it.fromString), t = splitLabels(it.toString); return [...f.filter((l) => !t.includes(l)).map((l) => [l, false]), ...t.filter((l) => !f.includes(l)).map((l) => [l, true])]; };
+  const touches = new Map(); // label -> [{ i, added }] newest first (entries are newest first)
+  entries.forEach((x, i) => { for (const [l, added] of diff(x.it)) { if (!touches.has(l)) touches.set(l, []); touches.get(l).push({ i, added }); } });
+  const add = [], remove = [], later = [];
+  for (const [l, ts] of touches) {
+    const h = ts.findIndex((t) => hit(entries[t.i])); // the newest matching change to this label
+    if (h < 0) continue; // the window never touched it
+    if (h > 0) later.push({ newer: ts[0].i, mine: ts[h].i });
+    if (h > 0 && !force) continue;
+    let k = h;
+    while (k + 1 < ts.length && hit(entries[ts[k + 1].i])) k++;
+    const hadBefore = !ts[k].added; // removed by the oldest change of the run = it was there before the run
+    const hasNow = ts[0].added;
+    if (hadBefore !== hasNow) (hadBefore ? add : remove).push(l);
+  }
+  const now = splitLabels(entries[0].it.toString);
+  if (later.length && !force) {
+    const first = later.reduce((a, b) => (a.newer <= b.newer ? a : b));
+    return { skip: 'changed-later', by: entries[first.newer].h.author || {}, witnessed: later.some((x) => toMs(entries[x.newer].h.created) - toMs(entries[x.mine].h.created) >= LATER_WITNESS_MS) };
+  }
+  const set = [...now.filter((l) => !remove.includes(l)), ...add.filter((l) => !now.includes(l))];
+  const before = { set, add, remove, shown: set.length ? set.join(' ') : '(none)' };
+  if (!add.length && !remove.length) return { already: true, before: { ...before, set: now } };
+  return { before };
+}
 
 /** v30d: is an outside-undo label set back? The window's own adds gone and removes back (any other label may stay); a window
  *  that added and removed nothing on net is back when the set equals where it started. */
@@ -4689,6 +4728,7 @@ export async function jobChanges(payload) {
   const head = {
     job: rand,
     what: jobWhat({ ...p, jql: undefined }),
+    isUndo, // v31k47b (live 2026-12-19): the page hides its "Undone?" column for an undo job (it read "No" = this undo was not itself undone)
     status: p.status === 'done' ? 'Finished' : p.status === 'stopped' && (p.done || 0) > 0 ? 'Stopped part-way' : (p.status === 'refused' || p.status === 'stopped') ? 'Refused by Jira' : 'Not finished',
     ranFrom: p.firstAppliedAt || null, ranTo: p.lastAppliedAt || p.firstAppliedAt || null
   };

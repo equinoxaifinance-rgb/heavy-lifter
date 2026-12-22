@@ -61,8 +61,11 @@ function App() {
   const fieldJob = data && data.field;
   // v31k46: no per-item table for a job that has a note, no rows and no total (permanent delete, sprint or release job).
   const noTable = !!(data && data.note && data.total === 0 && !(data.rows || []).length && !data.next);
+  // v31k47b (live 2026-12-19): on an UNDO job's own page the "Undone?" column asked whether the undo itself was undone and
+  // read "No" right after a successful undo. It is left out there; the original job's page marks each item "Undone".
+  const undoJob = !!(data && data.isUndo);
   const head = fieldJob
-    ? { cells: [{ key: 'item', content: 'Work item' }, { key: 'before', content: 'Before' }, { key: 'after', content: 'After' }, { key: 'at', content: 'When' }, { key: 'undo', content: 'Undone?' }, { key: 'now', content: 'Now (read from Jira)' }] }
+    ? { cells: [{ key: 'item', content: 'Work item' }, { key: 'before', content: 'Before' }, { key: 'after', content: 'After' }, { key: 'at', content: 'When' }, ...(undoJob ? [] : [{ key: 'undo', content: 'Undone?' }]), { key: 'now', content: 'Now (read from Jira)' }] }
     : { cells: [{ key: 'item', content: 'Work item' }, { key: 'what', content: 'What happened' }] };
   const rows = ((data && data.rows) || []).map((r) => ({
     key: r.key,
@@ -72,7 +75,7 @@ function App() {
         { key: 'before', content: <Text>{r.note ? '' : r.before}</Text> },
         { key: 'after', content: <Text>{r.note ? r.note : r.after}</Text> },
         { key: 'at', content: <Text>{when(r.at)}</Text> },
-        { key: 'undo', content: r.undoneAt ? <Lozenge appearance="moved">{`Undone ${when(r.undoneAt)}`}</Lozenge> : <Text>{r.note ? '' : r.incomplete ? 'Not read' : 'No'}</Text> },
+        ...(undoJob ? [] : [{ key: 'undo', content: r.undoneAt ? <Lozenge appearance="moved">{`Undone ${when(r.undoneAt)}`}</Lozenge> : <Text>{r.note ? '' : r.incomplete ? 'Not read' : 'No'}</Text> }]),
         { key: 'now', content: <Inline space="space.050"><Text>{r.now || ''}</Text>{r.changedLater ? <Lozenge appearance="inprogress">changed again later</Lozenge> : null}</Inline> }
       ]
       : [
@@ -107,6 +110,7 @@ function App() {
               no "0 work item(s)" line and no empty table, which would read as if the job touched nothing. */}
           <Text>{`Ran ${when(data.ranFrom)}${data.ranTo && data.ranTo !== data.ranFrom ? ` to ${when(data.ranTo)}` : ''}.${noTable ? '' : ` ${data.total} work item(s) in this job${data.field ? ` - field: ${data.field}` : ''}.`}`}</Text>
           {data.note ? <SectionMessage appearance="information"><Text>{data.note}</Text></SectionMessage> : null}
+          {undoJob && fieldJob && !noTable ? <Text>This job put these back: Before is what the undo found, After is what it put back. When the changes came from a Heavy Lifter job, that job's own page marks each of them "Undone".</Text> : null}
           {data.hidden ? <SectionMessage appearance="information"><Text>{`${data.hidden} item(s) in this job are not shown: you cannot open them in Jira, or they no longer exist.`}</Text></SectionMessage> : null}
           {noTable ? null : <DynamicTable caption={`Showing ${(data.rows || []).length} of ${data.total}`} head={head} rows={rows} rowsPerPage={50} emptyView="No work items to show." />}
           {data.next !== null && data.next !== undefined ? <Box><Button isDisabled={busy} onClick={() => load(job, data.next)}>{`Load the next ${data.pageSize || 50}`}</Button></Box> : null}

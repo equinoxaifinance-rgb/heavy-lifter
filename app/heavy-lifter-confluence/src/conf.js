@@ -16,6 +16,7 @@
 // Reads: count-pages, list-pages (CQL, every page, no 25-result stop).
 
 import api, { route } from '@forge/api';
+import * as forgeApi from '@forge/api'; // v8: getAppContext (app + environment id) for the changes-page link
 import { kvs } from '@forge/kvs';
 import { randomBytes, createHash, createCipheriv, createDecipheriv } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -660,7 +661,7 @@ async function runJob(planId) {
   if (!plan) return { blocked: 'Nothing was changed: no job with that planId.' };
   if (plan.broken) return { blocked: `Nothing was changed: ${plan.broken}` };
   if (plan.sealedNoKey) return { blocked: 'Nothing was changed: that planId is missing its last part (the key to the job\'s details). Use the exact planId from the plan.' };
-  if (plan.status === 'done') return { alreadyDone: true, ...(plan.lastReceipt || {}) };
+  if (plan.status === 'done') return withChanges({ alreadyDone: true, ...(plan.lastReceipt || {}) }, planId);
   if (!(await takeLock(planId, plan))) return { busy: true, note: 'Part of this job is running right now. Ask for its status in a moment.' };
   const rand = planKey(planId);
   try {
@@ -688,7 +689,7 @@ async function runJob(planId) {
     // unconfirmed page leaves it open for a retry.
     if (plan.kind === 'undo' && r.finished && !(plan.refused || []).length && !(plan.vstuck || []).length) await markUndone(plan.source, rand);
     await savePlan(planId, plan);
-    return { ...r, planId };
+    return withChanges({ ...r, planId }, planId); // v8: the "See every change" link
   } finally { if (plan.leaseUntil) { plan.leaseUntil = 0; await savePlan(planId, plan).catch(() => {}); } await dropLock(planId); }
 }
 async function markUndone(sourceRand, undoRand) {
@@ -755,7 +756,7 @@ export async function jobStatus(payload) {
   const at = plan.lastAppliedAt ? `${new Date(plan.lastAppliedAt).toISOString().replace('T', ' ').slice(0, 16)} UTC` : null;
   const last = { ...(plan.lastReceipt || {}) };
   if (at && typeof last.receipt === 'string') last.receipt = last.receipt.replace(/\bjust now\b/g, `at ${at}`);
-  return { status: plan.status, ...last, ...(at ? { receiptAsOf: at } : {}), planId };
+  return withChanges({ status: plan.status, ...last, ...(at ? { receiptAsOf: at } : {}), planId }, planId);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -774,6 +775,110 @@ export async function listPages(payload) {
   const s = await searchPages(cql, LIST_CAP);
   if (s.error) return s.error;
   return { count: s.pages.length, capped: !!s.more, pages: s.pages, ...(s.unchecked ? { queryCheck: SPACE_UNCHECKED } : {}) };
+}
+
+// =====================================================================================================================
+// v8 THE CHANGES PAGE (2026-12-19: receipt links in chat did not render as clickable links). PORTED-FROM the
+// Jira app's v24 paper trail (heavy.js trailLink / withTrail / jobChanges, frontend/changes.jsx). Every answer about a
+// job that ran carries a link to <site>/wiki/apps/<app>/<env>/heavy-lifter-changes/job/<job id>. That page lists, for ONE
+// job, each page it changed: what the job did there, whether the job was undone since, and the page's labels and version
+// as Confluence shows them NOW - read live AS THE PERSON LOOKING (pages they cannot open are only counted, never named).
+// The link carries only the job's short id, never the planId (the planId holds the key to the job's sealed words), so the
+// page never shows the job's query, label text or replacement text - only what Confluence itself shows about each page.
+// =====================================================================================================================
+const isJobRand = (s) => /^[0-9a-f]{16}$/.test(String(s || ''));
+const CHANGES_ROUTE = 'heavy-lifter-changes'; // must match the confluence:globalPage route in manifest.yml
+const CHANGES_PAGE = 50; // pages per load (each one is two Confluence reads; 50 stays well inside Forge's time limit)
+
+/** The site's Confluence base ("https://x.atlassian.net/wiki"), from Confluence's own answer - or null. */
+async function siteBase() {
+  const r = await api.asUser().requestConfluence(route`/wiki/api/v2/spaces?limit=1`, { headers: JSON_HEADERS });
+  if (!r.ok) return null;
+  const base = String((((await r.json()) || {})._links || {}).base || '').replace(/\/+$/, '');
+  return /^https:\/\/[A-Za-z0-9.-]+\/wiki$/.test(base) ? base : null;
+}
+
+/** The web address of a job's changes page, or null when it cannot be worked out (the answer then simply has no link). */
+async function changesLink(rand) {
+  if (!isJobRand(rand)) return null;
+  try {
+    const ctx = typeof forgeApi.getAppContext === 'function' ? forgeApi.getAppContext() : null;
+    const appId = ctx && ctx.appAri && ctx.appAri.appId;
+    const envId = ctx && ctx.environmentAri && ctx.environmentAri.environmentId;
+    if (!appId || !envId) return null;
+    const base = await siteBase();
+    return base ? `${base}/apps/${appId}/${envId}/${CHANGES_ROUTE}/job/${rand}` : null;
+  } catch (e) { return null; }
+}
+
+/** Add the changes-page link to an answer about a job that has run (never to a plan nobody accepted yet). */
+async function withChanges(r, planId) {
+  if (!r || typeof r !== 'object' || r.blocked) return r;
+  const rand = planKey(planId);
+  const p = isJobRand(rand) ? await kvs.get(`plan:${rand}`).catch(() => null) : null;
+  if (!p || !(p.chunks > 0)) return r;
+  const link = await changesLink(rand);
+  return link ? { ...r, changesPage: link, changesPageNote: 'Every page this job changed, with what Confluence shows on each page now (also whether the job was undone). Give the user this link.' } : r;
+}
+
+const JOB_WHAT = (p) => p.kind === 'labels' ? `Label job (${p.op === 'remove' ? 'remove a label' : 'add a label'})`
+  : p.kind === 'replace' ? 'Find and replace' : p.kind === 'create' ? 'Create pages'
+  : `Undo of a ${p.sourceKind === 'labels' ? 'label job' : p.sourceKind === 'replace' ? 'find-and-replace job' : 'create-pages job'}`;
+
+/** What the job did to ONE page, in plain words (no sealed text). */
+function rowWhat(p, x, later, refused) {
+  const id = String(x.id);
+  if (p.kind === 'labels') return p.op === 'remove' ? 'label removed by this job' : 'label added by this job';
+  if (p.kind === 'replace') return `text replaced${x.n ? ` in ${x.n} place(s)` : ''} (version ${x.from} -> ${x.to})`;
+  if (p.kind === 'create') return 'created by this job';
+  if (later.has(id)) return 'edited after the job - left alone on purpose';
+  if (refused.has(id)) return 'Confluence refused the undo here';
+  if (p.sourceKind === 'labels') return p.op === 'remove' ? 'label put back by this undo' : 'label taken off again by this undo';
+  if (p.sourceKind === 'replace') return `version from before the job restored (version ${x.from})`;
+  return 'moved to the trash by this undo';
+}
+
+/** Page backend: one page of a job's changes. payload = { job: <short id>, from: <offset> }. Read-only. */
+export async function jobChanges(payload) {
+  const rand = String((payload || {}).job || '').trim();
+  if (!isJobRand(rand)) return { notFound: 'That is not a Heavy Lifter job id. Open this page from the "See every change" link in a Heavy Lifter answer.' };
+  const p = await kvs.get(`plan:${rand}`);
+  if (!p || !(p.chunks > 0)) return { notFound: 'There is no job with that id on this site that has run. Jobs are kept for 30 days.' };
+  const from = Math.max(0, Math.floor(Number((payload || {}).from) || 0));
+  const isUndo = p.kind === 'undo';
+  const list = ((p.kind === 'create' ? p.created : isUndo ? p.items : p.changed) || []).slice(0, isUndo ? p.pos || 0 : undefined);
+  const later = new Set((p.later || []).map(String)), refused = new Set((p.refused || []).map(String));
+  let undoneAt = null;
+  if (!isUndo && p.undoneBy) { const u = await kvs.get(`plan:${p.undoneBy}`).catch(() => null); undoneAt = (u && u.lastAppliedAt) || null; }
+  const slice = list.slice(from, from + CHANGES_PAGE);
+  const base = await siteBase().catch(() => null);
+  let hidden = 0;
+  const rows = [];
+  for (const x of slice) {
+    const id = String(x.id);
+    let page = null;
+    try {
+      const r = await api.asUser().requestConfluence(route`/wiki/api/v2/pages/${id}`, { headers: JSON_HEADERS });
+      if (r.ok) page = await r.json();
+    } catch (e) { page = null; }
+    if (!page) { hidden++; continue; } // cannot open it, in the trash, or gone: counted, never named
+    let labels = null;
+    try { labels = await pageLabels(id); } catch (e) { labels = null; }
+    const webui = String(((page._links || {}).webui) || '');
+    rows.push({
+      id, title: String(page.title || id),
+      url: base && webui.startsWith('/') ? `${base}${webui}` : null,
+      what: rowWhat(p, x, later, refused),
+      undoneAt,
+      now: labels === null ? 'Not read' : `labels: ${labels.length ? labels.join(', ') : '(none)'} - version ${(page.version || {}).number || '?'}`
+    });
+  }
+  const next = from + CHANGES_PAGE < list.length ? from + CHANGES_PAGE : null;
+  return {
+    job: rand, what: JOB_WHAT(p), isUndo,
+    status: p.status === 'done' ? 'Finished' : p.status === 'partial' ? 'Not finished' : String(p.status || ''),
+    ranAt: p.lastAppliedAt || null, total: list.length, rows, hidden, next, pageSize: CHANGES_PAGE
+  };
 }
 
 // Exported for the offline tests only.

@@ -25,7 +25,9 @@ modules:
         (add or remove) - page-labels; replacing text in pages (rename a
         product, fix a link text, change a team name) - find-replace; many new
         pages from a list of titles (one per line), under a parent page -
-        create-pages. 5. Report each receipt line word for word. Never say
+        create-pages. 5. Report each receipt line word for word. When a result
+        has changesPage, end your message with that link as "See every change:
+        <link>" - it opens a page listing every page the job changed. Never say
         finished unless finished is true. If finished is false, call
         continue-plan with the SAME planId (no new plan, no new card) until
         finished. If a result says blocked, stop and tell the user. If it says
@@ -225,6 +227,21 @@ modules:
       handler: conf.continuePlan
     - key: job-status-fn
       handler: conf.jobStatus
+    - key: changes-resolver
+      handler: changespage.handler
+  # v8 (2026-12-19): the "See every change" page every receipt links to. Read-only; the route must match CHANGES_ROUTE
+  # in src/conf.js.
+  confluence:globalPage:
+    - key: hl-conf-changes-page
+      resource: changes-ui
+      resolver:
+        function: changes-resolver
+      render: native
+      title: Heavy Lifter changes
+      route: heavy-lifter-changes
+resources:
+  - key: changes-ui
+    path: src/frontend/changes.jsx
 permissions:
   scopes:
     - read:page:confluence # read a page's body, versions and labels (v2)

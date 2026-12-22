@@ -104,7 +104,9 @@ plan takes up to 20,000).
   parent) and whose author can be identified comes with the exact inputs to put it back.
 - *Put back the label changes Automation for Jira made on those items* — undo changes made by **anyone**, not only Heavy
   Lifter: labels, priority, assignee, due date, status or parent. One card. Every change in that window is undone (or only
-  one named person's); an item changed again since is left alone and named. Try it: add a label to ABC-1 by hand, then
+  one named person's); an item changed again since is left alone and named. Labels are judged label by label: if someone
+  later changed a *different* label on the item, the window's own label is still put back and theirs kept; if they
+  changed the *same* label, the item is left alone and named. Try it: add a label to ABC-1 by hand, then
   ask *put back the label changes I made by hand in the last 10 minutes on ABC-1*.
 - **Project sidebar → Heavy Lifter: recent changes** — the same as a screen: pick the time and the field, then **Put back**
   on a group whose field it can put back (labels, priority, assignee, due date, status, parent). It shows the plan
@@ -222,6 +224,17 @@ job was undone since, and the page's labels and version.
 Open Rovo **from inside Confluence** and pick **Heavy Lifter for Confluence** there: Rovo gives an agent its actions only
 in the app they belong to, so from Jira's Rovo panel it cannot reach your pages. Use your space's key (Space settings
 shows it); a key Confluence doesn't know is named back to you, with the spaces you can see.
+
+## Run the offline tests
+Both apps run against a fake Jira / Confluence and fake Forge storage, then against deliberately broken copies of the
+code, each of which must be caught by a named test. Install the Jira app's packages first (the PDF test uses its PDF
+reader):
+```
+cd app/heavy-lifter && npm ci && cd ../..
+node tests/run-bulk-tests.mjs    # Jira app: 400 tests, 410 broken copies
+node tests/run-conf-tests.mjs    # Confluence app: 40 tests, 45 broken copies
+```
+Each broken copy runs in its own process, so the Jira battery takes a long time (over two hours on our test machine).
 
 ## Honest limits
 - Jira limits how much any app can ask of it per hour (one shared hourly allowance per app, resetting on the hour). A

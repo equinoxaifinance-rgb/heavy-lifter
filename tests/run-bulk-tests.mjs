@@ -3986,7 +3986,10 @@ async function runCodexSuite(modulePath) {
   const p46 = await e.h.planUndoChanges({ jql: 'project = FAC', field: 'labels', since: '1h', until: AGE(e), person: 'Sam' }, e.ctx);
   const r46 = p46 && p46.planId ? await go(e, p46) : {};
   const stored46 = p46 && p46.planId ? String(globalThis.__kvsStore.get(`plan:${String(p46.planId).split('.')[0]}`) || '') : '';
-  check('CX46 undo of one person\'s changes (not a Heavy Lifter job): theirs put back, others\' kept, a later change left alone and named, no account id stored', !!(p46 && p46.planId) && /Sam Other's changes/.test(p46.plan || '') && L46('FAC-1') === 'base' && L46('FAC-2') === 'base,pat46' && L46('FAC-3') === 'bad46,base,pat46' && /FAC-3/.test(r46.receipt || '') && /again after those changes/.test(r46.receipt || '') && stored46.length > 0 && !stored46.includes('user-2') && !stored46.includes('Sam Other'), S({ p46: (p46 && (p46.plan || p46.ask || p46.nothingToDo)) || p46, r46: r46.receipt, l: [L46('FAC-1'), L46('FAC-2'), L46('FAC-3')], stored: stored46.slice(0, 200) }));
+  // v31k47 (4.43.0, 2026-12-19): labels are put back label by label. Pat's later change on FAC-3 touched a DIFFERENT label
+  // (pat46), so Sam's bad46 comes off FAC-3 and Pat's pat46 stays. A later change to the SAME label still leaves the item
+  // alone and named (CX81, CX78). CONTROL: 'outside-ignores-person' (FAC-2 loses pat46) and 'outside-stores-person' must FAIL CX46.
+  check('CX46 undo of one person\'s changes (not a Heavy Lifter job): theirs put back label by label, others\' kept, no account id stored', !!(p46 && p46.planId) && /Sam Other's changes/.test(p46.plan || '') && L46('FAC-1') === 'base' && L46('FAC-2') === 'base,pat46' && L46('FAC-3') === 'base,pat46' && /Undone: 2 of 2 /.test(r46.receipt || '') && stored46.length > 0 && !stored46.includes('user-2') && !stored46.includes('Sam Other'), S({ p46: (p46 && (p46.plan || p46.ask || p46.nothingToDo)) || p46, r46: r46.receipt, l: [L46('FAC-1'), L46('FAC-2'), L46('FAC-3')], stored: stored46.slice(0, 200) }));
 
   // CX47 v30: two people called Sam changed these items -> "Sam" is asked about (both named), never guessed; with no
   // person, every change in the window is put back. CONTROL: 'first-sam-wins' must FAIL CX47.
@@ -4060,7 +4063,7 @@ async function runCodexSuite(modulePath) {
   await asSam(e51, async () => { await addL(e51, 'FAC-1', 'manual51'); await remL(e51, 'FAC-1', 'manual51'); }, 'user-4', 'Pat Hand');
   const t51 = p51 && p51.planId ? await e51.h.jobChanges({ job: String(p51.planId).split('.')[0] }) : {};
   const row51 = ((t51 && t51.rows) || []).find((x) => x.key === 'FAC-1') || {};
-  check('CX51 changed and changed back inside the window = already back: counted, nothing written to it; the changes page never credits the undo with a later hand edit', /1 is already back|1 are already back/.test((p51 && p51.plan) || '') && fac1Writes51 === 0 && labelsOf(e51, 'FAC-1') === 'base' && labelsOf(e51, 'FAC-2') === 'base' && r51.finished === true && /wrote nothing/.test(String(row51.note || '')) && row51.before === undefined, S({ p51: p51 && (p51.plan || p51.ask || p51.nothingToDo), fac1Writes51, r51: r51.receipt, row51 }));
+  check('CX51 changed and changed back inside the window = already back: counted, nothing written to it; the changes page never credits the undo with a later hand edit', /1 is already back \(someone put it back since\): FAC-1/.test((p51 && p51.plan) || '') && fac1Writes51 === 0 && labelsOf(e51, 'FAC-1') === 'base' && labelsOf(e51, 'FAC-2') === 'base' && r51.finished === true && /wrote nothing/.test(String(row51.note || '')) && row51.before === undefined, S({ p51: p51 && (p51.plan || p51.ask || p51.nothingToDo), fac1Writes51, r51: r51.receipt, row51 }));
 
   // CX52 (Codex #5): the changes page of an outside undo shows the UNDO's own change (bad52 removed), never Sam's edit made
   // seconds before the undo ran. CONTROL: 'outside-row-generic' must FAIL CX52.
@@ -4482,7 +4485,9 @@ async function runCodexSuite(modulePath) {
   AGE(e81);
   const p81 = await e81.h.planUndoChanges({ jql: 'key in (FAC-1, FAC-2)', field: 'labels', since: '1h', person: 'Sam' }, e81.ctx);
   const r81 = p81 && p81.planId ? await go(e81, p81) : {};
-  check('CX81 a teammate already fixed one item: the plan names it as already back, the run puts back the other and leaves it alone', !!(p81 && p81.planId) && /1 is already back \(someone put it back since\): FAC-1;/.test(String((p81 && p81.plan) || '')) && labelsOf(e81, 'FAC-1') === 'base' && labelsOf(e81, 'FAC-2') === 'base', S({ p81: p81 && (p81.plan || p81.nothingToDo || p81.ask), r81: r81 && r81.receipt, l: ['FAC-1', 'FAC-2'].map((k) => labelsOf(e81, k)) }));
+  // v31k47 (4.43.0): Pat's removal is a later change to the SAME label, so FAC-1 is left alone and named as changed again
+  // since (before the label-by-label rule it was reported as "already back"); the data outcome is unchanged.
+  check('CX81 a teammate already fixed one item: the plan names it as left alone, the run puts back the other and leaves it as the teammate left it', !!(p81 && p81.planId) && /1 were changed again since, so they will be left alone and named/.test(String((p81 && p81.plan) || '')) && /\(FAC-1\)/.test(String((r81 && r81.receipt) || '')) && labelsOf(e81, 'FAC-1') === 'base' && labelsOf(e81, 'FAC-2') === 'base', S({ p81: p81 && (p81.plan || p81.nothingToDo || p81.ask), r81: r81 && r81.receipt, l: ['FAC-1', 'FAC-2'].map((k) => labelsOf(e81, k)) }));
 
   // CX78 (v31k, live test): the only change in the window was overwritten by Pat since. Nothing to put back: a plain
   // answer naming FAC-1, no plan and nothing stored. CONTROL: 'zero-plan-offered' must FAIL CX78.
@@ -4490,7 +4495,9 @@ async function runCodexSuite(modulePath) {
   setLabels(e78, ['FAC-1'], ['base']);
   await asSam(e78, () => addL(e78, 'FAC-1', 'bad78'));
   const u78 = AGE(e78);
-  await asSam(e78, () => addL(e78, 'FAC-1', 'pat78'), 'user-4', 'Pat Hand');
+  // v31k47 (4.43.0): the overwrite is now a later change to the SAME label (Pat removes bad78); a later DIFFERENT label no
+  // longer blocks putting Sam's back (CX46).
+  await asSam(e78, () => remL(e78, 'FAC-1', 'bad78'), 'user-4', 'Pat Hand');
   const kv78 = globalThis.__kvsStore.size;
   const p78 = await e78.h.planUndoChanges({ jql: 'key = FAC-1', field: 'labels', since: '1h', until: new Date(Date.now() - 60000).toISOString(), person: 'Sam' }, e78.ctx);
   check('CX78 nothing to put back -> a plain answer naming the item left alone; no plan, no card, nothing stored', !(p78 && p78.planId) && /Nothing to put back/.test(String((p78 && p78.nothingToDo) || '')) && /FAC-1/.test(String((p78 && p78.nothingToDo) || '')) && globalThis.__kvsStore.size === kv78 && u78 === undefined, S({ p78, kv: [kv78, globalThis.__kvsStore.size] }));
@@ -5285,14 +5292,14 @@ try {
     ['throttle-silent', [["if (plan.throttled) line += ' Jira is limiting", "if (false) line += ' Jira is limiting"]], 'CX43'],
     ['throttle-next-silent', [[": plan.throttled ? 'Jira asked me to slow down.", ": false ? 'Jira asked me to slow down."]], 'CX43'],
     ['outside-ignores-person', [["(!src.author || (x.h.author || {}).accountId === src.author)", "true"]], 'CX46'],
-    ['outside-overwrites-later', [["  if (!since.length) return { before };", "  if (true) return { before };"]], 'CX46'],
+    ['outside-overwrites-later', [["  if (!since.length) return { before };", "  if (true) return { before };"]], 'CX59'], // v31k47: labels bypass this path; CX59 (non-label) is the test that sees it
     ['outside-stores-person', [["...(person ? { value: { fingerprint: fingerprint(salt, person.accountId) } } : {}),", "...(person ? { value: { fingerprint: fingerprint(salt, person.accountId), who: person.accountId } } : {}),"]], 'CX46'],
     ['label-set-ignored', [["JSON.stringify(b.set ? { update: { labels: [...(b.remove", "JSON.stringify(false ? { update: { labels: [...(b.remove"]], 'CX46'],
     ['first-sam-wins', [["    if (pick.length > 1) {\n      const ex = new Map(", "    if (false) {\n      const ex = new Map("]], 'CX47'],
     ['labels-whole-set', [["JSON.stringify(b.set ? { update: { labels: [...(b.remove || []).map((l) => ({ remove: l })), ...(b.add || []).map((l) => ({ add: l }))] } } :", "JSON.stringify(b.set ? { fields: { labels: b.set } } :"]], 'CX48'],
     ['status-by-name', [["...(b.id ? { statusId: b.id } : {})", "...({})"]], 'CX49'],
     ['outside-two-step', [["  if (wantId) { await noteNearest(plan, key, list, String((plan.value || {}).name || want)); return 'refused:no-path'; }\n", "\n"]], 'CX50'],
-    ['already-after-since', [["  if (isRevertTo(src, entries[0].it, before)) return { already: true, before };\n  if (!since.length) return { before };", "  if (!since.length) return { before };\n  if (isRevertTo(src, entries[0].it, before)) return { already: true, before };"]], 'CX51'],
+    ['already-after-since', [["  if (!add.length && !remove.length) return { already: true, before: { ...before, set: now } };", "  if (false) return { already: true, before: { ...before, set: now } };"]], 'CX51'], // v31k47: labels go through planRevertOutsideLabels
     ['outside-row-generic', [["    if (isUndo && src.outside) return outsideUndoRow(", "    if (false) return outsideUndoRow("]], 'CX52'],
     ['one-search-page', [["  } while (token && ids.length <= max);", "  } while (false);"]], 'CX53'],
     ['paging-no-guard', [["    if (token && (token === prev || !(body.issues || []).length || ++pages > 200)) return { stuck: true, ids };\n", "\n"]], 'CX53'],
@@ -5324,7 +5331,7 @@ try {
     ['no-pend-mark', [["  if (await foreignPending(id, owner)) return null;\n", "\n"], ["  if (await foreignPending(id, owner)) { await Promise.all(taken.map((k) => kvs.delete(k).catch(() => {}))); return null; }\n", "\n"]], 'CX73'],
     ['refusal-clears-pend', [["const settled = freshMaybe.has(id) && (wroteNow.has(id) || refusedNow.has(id));", "const settled = wroteNow.has(id) || refusedNow.has(id);"]], 'CX75'],
     ['zero-plan-offered', [["  if (!toPut && !already && !unwitnessed) {\n    const lk = laterIds.length", "  if (false) {\n    const lk = laterIds.length"]], 'CX78'],
-    ['already-unnamed', [["${ak.length ? `: ${ak.join(', ')}${already > ak.length ? ', ...' : ''}` : ''}; the run", "; the run"]], 'CX81'],
+    ['already-unnamed', [["${ak.length ? `: ${ak.join(', ')}${already > ak.length ? ', ...' : ''}` : ''}; the run", "; the run"]], 'CX51'], // v31k47: CX81 is now a same-label 'changed again' case; CX51 names the already-back item
     ['already-terminal', [["  if (!toPut && !already && !unwitnessed) {", "  if (!toPut && !unwitnessed) {"]], 'CX79'],
     ['witness-ignored', [["  if (!toPut && !already && !unwitnessed) {", "  if (!toPut && !already) {"]], 'CX80'],
     ['maybe-cleared-on-wrote', [["plan.wroteMaybe = (plan.wroteMaybe || []).filter((k) => !(wroteNow.has(k) && freshMaybe.has(k)));", "plan.wroteMaybe = (plan.wroteMaybe || []).filter((k) => !plan.wrote.includes(k));"]], 'CX77'],

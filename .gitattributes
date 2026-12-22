@@ -1,0 +1,2 @@
+# Keep LF line endings on every checkout (Windows included): the test battery edits code by exact text.
+* text=auto eol=lf
